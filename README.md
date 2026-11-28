@@ -136,7 +136,7 @@ The script then writes `runtime/registry.json`, this stack's own service file (n
 
 Every caller is one of three kinds of principal (ROADMAP phase 2):
 - **people**: `Authorization: DPoP <token>` plus a `DPoP` proof. The token must come from `assets-css`, be DPoP-bound (`cnf.jkt`), be fresh, and have `aud` including `solid`. The proof must be for this method and URL and is accepted once. The principal is the token's WebID, with roles (`author`, `reviewer`) from the role list. A body field naming a person (`reviewer`, `author`) is refused unless it names the caller.
-- **services**: `Authorization: Bearer <service token>`, each token at least 32 bytes. `registrar` registers assets, `engine` runs frames' steps (RealityEngine_Manager's instantiation component), and `admin` manages roles and nothing else.
+- **services**: `Authorization: Bearer <service token>`, each token at least 32 bytes. `registrar` registers assets, `engine` runs frames' steps (RealityEngine_Manager's instantiation component), `egress` is the A2A/MCP boundary recording GOV10's decisions, and `admin` manages roles and nothing else.
 - **agents**: `Authorization: Bearer <capability>`, an EdDSA JWT this service issues for one frame step (D8): returned once, with the engine side's resume (or by `POST /frames/:id/continuations/:k/capability` for a step a person resumed), and valid only for that frame and step. Agents have no WebID.
 
 Routes:
@@ -163,6 +163,13 @@ Routes:
 - `GET /keys` (open) – the receipt keys (JWKS)
 - `GET /metrics` (open) – the workflow in aggregate, for Prometheus (ROADMAP phase 10). It carries frames, continuations and heads by status, parked continuations and the oldest one's age by resumer role and next template, reviews pending, and events committed by type. No frame, asset or person is a label.
 - `GET /receipts/:id`, `POST /receipts/:id/verify` – the same check `scripts/verify-receipt.js` makes offline
+- `POST /egress` (egress): the egress provenance log (ai-governance-regime GOV-SD-28).
+  - The boundary posts one record per decision after acting on GOV10's decision, off the release path: it never waits on this call to release a message.
+  - The body is `egressMessageId`, `outboundProtocol` (A2A, MCP, ACP, Webhook), `destinationEndpoint`, `syntheticProvenance`, and `transparencyGate { decision, decidedAt, releasedBy }`. The decision is `PERMITTED_MARKED`, `HELD` or `RELEASED_BY_HUMAN`; `decidedAt` is the instance clock.
+  - The service sets the record's id, time, type and `proof`. The proof is Ed25519 over the RFC 8785 form without `proof`, with the receipt key at `/keys`.
+  - Each record is committed to the event log (`egress.recorded`) before the call is answered. It follows the EGRESS-PROVENANCE-LOG contract 0.1.0 (RealityEngine_Machines `schemas/egress-log.schema.json`).
+  - Per message: one permit or one hold, and a release only after a hold, once.
+- `GET /egress[?messageId=]`, `GET /egress/:id`, `POST /egress/:id/verify`: read the records and check a record's signature.
 
 Every event the service commits is also written to stdout as one JSON line (`"kind": "lifecycle.event"`, the line as the log holds it), unless `LIFECYCLE_EVENT_LINES=off`. RealityEngine_CI's Promtail picks up this stack's containers by their `org.realityengine.stack=localassetstoragestack` label and sends the lines to Loki, where its `asset-workflow` Grafana dashboard follows each asset through the workflow (ROADMAP phase 10).
 

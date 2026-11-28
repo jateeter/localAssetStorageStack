@@ -4,7 +4,7 @@
 // - people: a WebID, taken from a Solid-OIDC access token that assets-css
 //   issued and that is bound to the caller's DPoP key. Roles attach to the
 //   WebID through the role list, never to a field in a request body;
-// - services: registrar automation and the engine, by a service token
+// - services: registrar automation, the engine and the egress boundary, by a service token
 //   (>= 32 bytes), plus `admin`, which manages roles and nothing else;
 // - agents: the lifecycle service's agent principal, through a capability
 //   token (EdDSA JWT) that this service issues for one frame step (D8). No agent
@@ -123,7 +123,8 @@ function checkRoles(webId, roles) {
 
 // --- service tokens ---------------------------------------------------------------
 
-export const SERVICE_ROLES = ['admin', 'registrar', 'engine'];
+// egress: the A2A/MCP boundary, which records GOV10's decisions (egress.js).
+export const SERVICE_ROLES = ['admin', 'registrar', 'engine', 'egress'];
 export const MIN_SERVICE_TOKEN = 32;
 
 export function serviceTokens(tokens) {

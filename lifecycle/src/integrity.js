@@ -64,7 +64,16 @@ export function receiptSigner({ keyFile = '' } = {}) {
       const unsigned = { ...body, kid };
       const signature = crypto.sign(null, Buffer.from(canonical(unsigned)), privateKey).toString('base64url');
       return { ...unsigned, signature };
-    }
+    },
+    // A governance document (RealityEngine_Machines governance-common `proof`):
+    // the same key, Ed25519 over the RFC 8785 form of the document without
+    // `proof`, carried as { canonicalization, signatureAlgorithm, kid, signature }.
+    signDocument(doc) {
+      const { proof: _ignored, ...unsigned } = doc;
+      const signature = crypto.sign(null, Buffer.from(canonical(unsigned)), privateKey).toString('base64url');
+      return { ...unsigned, proof: { canonicalization: 'RFC8785', signatureAlgorithm: 'Ed25519', kid, signature } };
+    },
+    verifyDocument(doc) { return verifyDocument(doc, { keys: [publicJwk] }); }
   };
 }
 
@@ -77,6 +86,19 @@ export function verifyReceipt(receipt, jwks) {
   try {
     const pub = crypto.createPublicKey({ key: { kty: key.kty, crv: key.crv, x: key.x }, format: 'jwk' });
     return crypto.verify(null, Buffer.from(canonical(unsigned)), pub, Buffer.from(signature, 'base64url'));
+  } catch { return false; }
+}
+
+// A governance document's `proof`, offline: the document and a JWKS.
+export function verifyDocument(doc, jwks) {
+  const p = doc?.proof;
+  if (!p || p.canonicalization !== 'RFC8785' || p.signatureAlgorithm !== 'Ed25519' || typeof p.signature !== 'string') return false;
+  const key = (jwks?.keys || []).find((k) => k.kid === p.kid);
+  if (!key) return false;
+  const { proof: _p, ...unsigned } = doc;
+  try {
+    const pub = crypto.createPublicKey({ key: { kty: key.kty, crv: key.crv, x: key.x }, format: 'jwk' });
+    return crypto.verify(null, Buffer.from(canonical(unsigned)), pub, Buffer.from(p.signature, 'base64url'));
   } catch { return false; }
 }
 

@@ -18,7 +18,7 @@ Every link is **TLS 1.3** (RealityEngine_CI#668, ROADMAP phase 1): certificates 
 - the lifecycle service's own WebID;
 - the people in `ASSETS_PEOPLE`.
 
-Secrets live in the secrets home, `$RE_SECRETS_DIR/localAssetStorageStack/` (default `~/.reality-engine/secrets/localAssetStorageStack/`; `scripts/lib/secrets-home.js`): one place per machine, outside every repository and never under `runtime/`, which the lifecycle service mounts. Every checkout shares it, as every checkout shares the pod store volume (one compose project), and RealityEngine_CI's regression harness exports `RE_SECRETS_DIR` so its worktrees agree (owner, 2026-11-14). It holds the accounts and the lifecycle's service tokens (`service.env`). `up.js` copies a checkout's old `.secrets/` and `.env` tokens there once, verified, and never deletes them. The lifecycle API takes:
+Secrets live in the secrets home, `$RE_SECRETS_DIR/localAssetStorageStack/` (default `~/.reality-engine/secrets/localAssetStorageStack/`; `scripts/lib/secrets-home.js`): one place per machine, outside every repository and never under `runtime/`, which the lifecycle service mounts. Every checkout shares it, as every checkout shares the pod store volume (one compose project), and RealityEngine_CI's regression harness exports `RE_SECRETS_DIR` so its worktrees agree (owner, 2026-11-14). It holds the accounts and the lifecycle's service tokens (`service.env`: admin, registrar, engine and egress; a token added later is appended to an existing file, never by rewriting the others). `up.js` copies a checkout's old `.secrets/` and `.env` tokens there once, verified, and never deletes them. The lifecycle API takes:
 - people from Solid-OIDC DPoP tokens issued by `assets-css`, with roles from `runtime/roles.json`;
 - services by tokens of at least 32 bytes;
 - agents by EdDSA capability tokens, one per frame step.
@@ -60,6 +60,10 @@ Secrets live in the secrets home, `$RE_SECRETS_DIR/localAssetStorageStack/` (def
   - Each item becomes a finding with `attribution` `claimed` or `corroborated`. A finding is never an approval.
 - `lifecycle/src/access.js`: review access (owner, 2026-11-11). The resuming role reads a frame's documents only while it is parked for a person: a per-document ACL written by the service and deleted after. The lifecycle holds `acl:Control` on `assets/`.
 - `dokieli/patches/`: the suite's patches to the pinned dokieli commit, applied in the image build (0001: the annotation form also reads the inbox `Link` header).
+- `lifecycle/src/egress.js`: the egress provenance log (RealityEngine_Machines ai-governance-regime GOV-SD-28).
+  - The A2A/MCP boundary, service role `egress` with `EGRESS_TOKEN`, posts GOV10's decision per outbound message after acting on it, off the release path.
+  - The service signs each record as the EGRESS-PROVENANCE-LOG contract's `proof` (`integrity.js` `signDocument`/`verifyDocument`) and commits it to the event log.
+  - It is not TO-12's write-ahead durability point; that is the engine's. A crash between release and this write can lose a record.
 - `lifecycle/src/metrics.js`: `GET /metrics` for RealityEngine_CI's asset-workflow dashboard (ROADMAP phase 10). Gauges are read from the frames at scrape time, and event counters start from the log, so a restart keeps them. It holds aggregates only. `server.js` writes each committed event to stdout as a JSON line for Loki.
 - `scripts/grant-assets.js`: gives the lifecycle WebID Read/Write on each person's `assets/` container (run by `up.js`). `scripts/verify-receipt.js`: offline receipt verification.
 - `scripts/smoke.js`, `scripts/chain-regression.js`: checks against a running universe (ROADMAP phase 11): the local-lane smoke test, and the IFRS chain on cpp, lsp and scala compared 3-of-3. RealityEngine_CI's regression `asset-workflow` stage runs both; `scripts/lib/universe.js` is what they share (env in its header).

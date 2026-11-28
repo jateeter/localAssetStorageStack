@@ -9,12 +9,14 @@ import { accessClient } from './access.js';
 const fail = (message) => { console.error(message); process.exit(1); };
 
 // Service tokens are for services only (ROADMAP phase 2): admin manages roles,
-// registrar registers assets, engine runs frames' steps. People sign in with
+// registrar registers assets, engine runs frames' steps, egress (the A2A/MCP
+// boundary) records GOV10's decisions. People sign in with
 // Solid-OIDC; agents carry capability tokens.
 const tokens = {
   admin: process.env.ADMIN_TOKEN,
   registrar: process.env.REGISTRAR_TOKEN,
-  engine: process.env.ENGINE_TOKEN
+  engine: process.env.ENGINE_TOKEN,
+  egress: process.env.EGRESS_TOKEN
 };
 if (!Object.values(tokens).some(Boolean) || Object.values(tokens).some((t) => t && Buffer.byteLength(t) < MIN_SERVICE_TOKEN)) {
   fail(`Configure ADMIN_TOKEN, REGISTRAR_TOKEN and ENGINE_TOKEN (at least ${MIN_SERVICE_TOKEN} bytes each)`);

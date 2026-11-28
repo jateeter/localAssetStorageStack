@@ -52,3 +52,24 @@ test('a .env without all three tokens is not migrated as service tokens', () => 
   assert.deepEqual(migrateFromCheckout(root, home), []);
   assert.ok(!fs.existsSync(path.join(home, 'service.env')));
 });
+
+test('a service.env made before EGRESS_TOKEN gains it, and its other tokens are kept', () => {
+  const home = path.join(tmp('las-home-'), 'localAssetStorageStack');
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const file = path.join(home, 'service.env');
+  fs.writeFileSync(file, 'ADMIN_TOKEN=a1\nREGISTRAR_TOKEN=r1\nENGINE_TOKEN=e1\n', { mode: 0o600 });
+  const t = serviceTokens(home);
+  assert.deepEqual([t.ADMIN_TOKEN, t.REGISTRAR_TOKEN, t.ENGINE_TOKEN], ['a1', 'r1', 'e1']);
+  assert.ok(t.EGRESS_TOKEN.length >= 40);
+  assert.match(fs.readFileSync(file, 'utf8'), /^ADMIN_TOKEN=a1\nREGISTRAR_TOKEN=r1\nENGINE_TOKEN=e1\nEGRESS_TOKEN=/);
+  assert.equal(mode(file), 0o600);
+  assert.deepEqual(serviceTokens(home), t, 'and then kept');
+});
+
+test('a service.env missing one of the original tokens is broken, not upgraded', () => {
+  const home = path.join(tmp('las-home-'), 'localAssetStorageStack');
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, 'service.env'), 'ADMIN_TOKEN=a1\nENGINE_TOKEN=e1\n', { mode: 0o600 });
+  assert.throws(() => serviceTokens(home), /lacks REGISTRAR_TOKEN/);
+});
+
