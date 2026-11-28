@@ -6,6 +6,7 @@ import { Raw, mountFrames } from './frames.js';
 import { mountLanes } from './lanes.js';
 import { workflowMetrics } from './metrics.js';
 import { mountInbox } from './inbox.js';
+import { mountEgress } from './egress.js';
 import { reviewAccess } from './access.js';
 import { IntegrityError, eventLog, receiptSigner, verifyReceipt } from './integrity.js';
 import { AuthError, capabilityIssuer, isCapability, roleList, serviceTokens, solidOidcVerifier } from './identity.js';
@@ -32,7 +33,7 @@ const need = (cond, status, msg) => { if (!cond) throw new HttpError(status, msg
 export class Store {
   constructor(file) {
     this.file = file;
-    this.d = { assets: {}, findings: {}, dispositions: {}, receipts: {}, roles: {}, frames: {}, heads: {} };
+    this.d = { assets: {}, findings: {}, dispositions: {}, receipts: {}, roles: {}, frames: {}, heads: {}, egress: {} };
     if (file && fs.existsSync(file)) this.d = { ...this.d, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
   }
   save() {
@@ -49,7 +50,7 @@ function validPodUrl(u, allowedOrigin) {
 }
 
 // Principals (ROADMAP phase 2): `tokens` holds the service tokens (admin,
-// registrar, engine); people come from Solid-OIDC tokens checked by `verifyPerson`
+// registrar, engine, egress); people come from Solid-OIDC tokens checked by `verifyPerson`
 // (solidOidcVerifier, trusting assets-css) with roles from `roles`; agents carry
 // capability tokens from `capabilities`.
 //
@@ -254,6 +255,8 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     commit({ type: 'roles.set', webId: body.webId, roles: roles.of(body.webId), by: actor(principal) });
     return [200, { webId: body.webId, roles: roles.of(body.webId) }];
   });
+  // The egress provenance log (egress.js, GOV-SD-28).
+  mountEgress({ route, need, allow, d, commit, receipts, now, id, sha256 });
   // Whoever is calling, as this service sees them.
   route('GET', '/whoami', ({ principal }) => [200, principal.kind === 'agent'
     ? { kind: 'agent', principal: principal.capability.sub, frame: principal.capability.frm, continuation: principal.capability.knt }

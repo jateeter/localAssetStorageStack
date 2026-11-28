@@ -103,6 +103,8 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       REGISTRAR_TOKEN: ${REGISTRAR_TOKEN:-}
       ENGINE_TOKEN: ${ENGINE_TOKEN:-}
+      # The A2A/MCP boundary's token, for the egress provenance log (GOV-SD-28).
+      EGRESS_TOKEN: ${EGRESS_TOKEN:-}
       CSS_ORIGIN: https://assets-css.localhost:13443
       REGISTRY_FILE: /registry/registry.json
       ROLES_FILE: /registry/roles.json
