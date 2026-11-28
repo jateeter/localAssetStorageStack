@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import https from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { createApp } from '../src/app.js';
 import { canonical, eventLog, receiptSigner, verifyDocument, verifyLog } from '../src/integrity.js';
 
@@ -14,12 +16,20 @@ const tokens = {
 };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-'));
 const logFile = path.join(dir, 'events.jsonl');
+// The service under test serves TLS 1.3, as it does in the stack.
+const keyFile = path.join(dir, 'key.pem');
+const certFile = path.join(dir, 'cert.pem');
+execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1', '-nodes', '-sha384',
+  '-days', '1', '-subj', '/CN=lifecycle', '-addext', 'subjectAltName=DNS:lifecycle', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore' });
 let server, base, receipts;
 test.before(async () => {
   receipts = receiptSigner();
-  server = createApp({ tokens, receipts, log: eventLog({ file: logFile }) });
+  server = createApp({
+    tokens, receipts, log: eventLog({ file: logFile }),
+    tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${server.address().port}`;
+  base = `https://127.0.0.1:${server.address().port}`;
 });
 test.after(async () => {
   await new Promise((r) => server.close(r));
@@ -29,8 +39,17 @@ test.after(async () => {
 const call = async (method, p, role, body) => {
   const headers = { 'content-type': 'application/json' };
   if (role) headers.authorization = `Bearer ${tokens[role]}`;
-  const r = await fetch(base + p, { method, headers, body: body && JSON.stringify(body) });
-  return { status: r.status, body: await r.json() };
+  // Over TLS, verified against the test certificate.
+  return new Promise((resolve, reject) => {
+    const req = https.request(base + p, { method, headers, servername: 'lifecycle', ca: fs.readFileSync(certFile) }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) }));
+    });
+    req.on('error', reject);
+    if (body) req.write(JSON.stringify(body));
+    req.end();
+  });
 };
 const clock = { instance: '0192a8f0-0000-7000-8000-00000000000a', lamport: 41, commit: 7, step: 3 };
 const marked = (mid = crypto.randomUUID()) => ({
