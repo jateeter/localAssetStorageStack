@@ -45,7 +45,7 @@ export function laneValues(f, current) {
 }
 
 export function mountLanes(ctx) {
-  const { route, need, allow, d, commit, receipt, actor, now, link } = ctx;
+  const { route, need, allow, d, commit, receipt, actor, now, link, readPod, log } = ctx;
   d().lanes ||= {};
   const live = () => Object.values(d().lanes).filter((a) => a.status === 'live');
   const frameOf = (fid) => { const f = d().frames[fid]; need(f, 404, 'frame not found'); return f; };
@@ -170,6 +170,46 @@ export function mountLanes(ctx) {
     need(Number(g) === a.generation, 409, `generation ${g} is not the clone's (${a.generation})`);
     const r = await release(a, actor(principal), 'recycled');
     return [200, { ...a, receipt: r.id }];
+  });
+
+  // A sandbox replica's simulacrum of the asset (RealityEngine_CI#935, #943; this
+  // repo's #41): a read-only copy of what a clone made for this frame acted on,
+  // taken with the engine role when the sandbox is built. It is the frame (its
+  // assetID), its history, the asset records of its documents, the clone's lane
+  // allocations (released ones too) and each pinned document's bytes, each read
+  // checked against its pin. Nothing is committed: no event, receipt or allocation.
+  route('GET', '/frames/:id/simulacrum', async ({ params, query, principal }) => {
+    allow(principal, 'engine');
+    const f = frameOf(params.id);
+    const cloneId = query.get('cloneId');
+    const g = query.get('generation');
+    need(typeof cloneId === 'string' && cloneId, 400, 'cloneId required');
+    need(g === null || /^\d+$/.test(g), 400, 'generation must be an integer');
+    const allocations = Object.values(d().lanes)
+      .filter((a) => a.frameId === f.frameId && a.cloneId === cloneId && (g === null || a.generation === Number(g)));
+    need(allocations.length, 404, 'no lanes for that clone of this frame');
+    const documents = [];
+    for (const doc of f.documents) {
+      const entry = { assetId: doc.assetId, uri: doc.uri, revision: doc.revision, sha256: doc.sha256, etag: doc.etag };
+      try {
+        const read = await readPod(doc.uri);
+        if (read.hash === doc.sha256 && read.etag === doc.etag) {
+          entry.contentType = read.contentType;
+          entry.bytes = Buffer.from(read.bytes).toString('base64');
+        } else {
+          entry.error = 'pod changed since pin';
+        }
+      } catch (e) {
+        entry.error = String(e?.message || e);
+      }
+      documents.push(entry);
+    }
+    const assets = [...new Set(f.documents.map((x) => x.assetId))].map((aid) => d().assets[aid]).filter(Boolean);
+    return [200, {
+      format: 'lass-simulacrum/1', takenAt: now(), frameId: f.frameId, cloneId,
+      frame: f, history: log.read((e) => e.frameId === f.frameId), assets,
+      lanes: { catalog: LANES, allocations }, documents
+    }];
   });
 
   route('GET', '/lanes', ({ principal }) => { need(principal.kind !== 'agent', 403, 'forbidden'); return [200, { lanes: LANES, live: live() }]; });

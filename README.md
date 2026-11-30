@@ -158,6 +158,7 @@ Routes:
 - `POST /frames/:id/continuations/:k/fail` (engine; `{reason, attempts}`): the running step's agent failed after the engine side's retries. The continuation becomes `failed` and the frame parks a re-run of the same step for its **author** (`resumableBy: {role: author, excludeIdentity: null}`), with the reason, under a signed `step-failed` receipt and a `step.failed` event. The author approves to re-run it or sends it back with rework; the frame is never left open and silent, and never loops on its own (RealityEngine_Manager#346).
 - `GET|PUT /pod?url=` – an agent's only way to its frame's documents
 - `POST /frames/:id/clones` (engine) – allocate the frame's lanes in the clone's reserved cells; `DELETE /frames/:id/clones/:cloneId?generation=` – free them; `GET /lanes`
+- `GET /frames/:id/simulacrum?cloneId=&generation=` (engine; read-only, commits nothing) – a sandbox replica's simulacrum of the asset a clone acted on (RealityEngine_CI#935, #41): the frame, its history, its documents' asset records, the clone's lane allocations (released ones too) and each pinned document's bytes (base64), each read checked against its pin, else an `error` on that document. Format `lass-simulacrum/1`.
 - `GET /assets/:id/history` – the asset's events from the append-only log
 - `POST /assets/:id/inbox/sweep` (registrar, engine) – record what the asset's inbox holds now (phase 5; the notification channel does this on its own)
 - `GET /keys` (open) – the receipt keys (JWKS)
