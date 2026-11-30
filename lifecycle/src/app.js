@@ -239,7 +239,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // The assetID frame and its continuations (ROADMAP phase 4, frames.js).
   // `onRepin` is how a new pin reaches the frames that depend on the asset.
   let onRepin = () => {};
-  const lanes = mountLanes({ route, need, allow, d, commit: (e) => commit(e), receipt, actor, now, link });
+  const lanes = mountLanes({ route, need, allow, d, commit: (e) => commit(e), receipt, actor, now, link, readPod, log });
   onRepin = mountFrames({
     route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes,
     beforePin: (a) => (inboxes ? inboxes.link(a) : undefined),

@@ -217,3 +217,37 @@ test('without an instance registry the allocation is recorded unwired, and nothi
     assert.equal(calls.length, before);
   } finally { await new Promise((r) => app.close(r)); }
 });
+
+test('a sandbox simulacrum of the asset: read-only, the frame, its lanes and its pinned documents (#41)', async () => {
+  const { f } = await frameOn();
+  await call('POST', `/frames/${f.frameId}/continuations/k0/resume`, 'engine', { generation: 1 });
+  const clone = cloneOf(f, 'machine-ifrs-sec01', 61);
+  const made = await call('POST', `/frames/${f.frameId}/clones`, 'engine', clone);
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const q = `/frames/${f.frameId}/simulacrum?cloneId=${encodeURIComponent(clone.cloneId)}`;
+  const before = (await call('GET', `/frames/${f.frameId}/history`, 'engine')).body.length;
+  const r = await call('GET', q, 'engine');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.format, 'lass-simulacrum/1');
+  assert.equal(r.body.frameId, f.frameId, 'the clone’s assetID is the frame');
+  assert.equal(r.body.frame.frameId, f.frameId);
+  assert.equal(r.body.lanes.allocations.length, 1);
+  assert.equal(r.body.lanes.allocations[0].cloneId, clone.cloneId);
+  assert.deepEqual(r.body.lanes.catalog.map((l) => l.cell), [2, 3, 4, 5, 6, 7]);
+  assert.equal(r.body.documents.length, 1);
+  assert.equal(Buffer.from(r.body.documents[0].bytes, 'base64').toString(), `doc ${n}`, 'the pinned document’s bytes');
+  assert.equal(r.body.assets.length, 1);
+  assert.ok(r.body.history.length > 0);
+  const after = (await call('GET', `/frames/${f.frameId}/history`, 'engine')).body.length;
+  assert.equal(after, before, 'taking a simulacrum commits nothing');
+  assert.equal((await call('GET', `${q}&generation=0`, 'engine')).status, 200, 'the clone’s generation');
+  assert.equal((await call('GET', `${q}&generation=7`, 'engine')).status, 404, 'another generation');
+  assert.equal((await call('GET', `/frames/${f.frameId}/simulacrum`, 'engine')).status, 400, 'cloneId required');
+  assert.equal((await call('GET', `/frames/${f.frameId}/simulacrum?cloneId=nope`, 'engine')).status, 404);
+  assert.equal((await call('GET', q, 'registrar')).status, 403, 'the engine role only');
+  // A released allocation is still the clone's: the simulacrum outlives the recycle.
+  assert.equal((await call('DELETE', `/frames/${f.frameId}/clones/${encodeURIComponent(clone.cloneId)}?generation=0`, 'engine')).status, 200);
+  const later = await call('GET', q, 'engine');
+  assert.equal(later.status, 200);
+  assert.equal(later.body.lanes.allocations[0].status, 'released');
+});
