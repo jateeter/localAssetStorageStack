@@ -88,6 +88,14 @@ const parkedK = (k) => async (fid) => {
   if (c.failedFrom) throw new Error(`${fid}: step ${c.failedFrom} failed and parked for the author: ${c.reason}`);
   return c.status === 'parked' && c.continuationId === k ? f : null;
 };
+// The same for a step that should terminate the frame: a failed step parks for
+// its author instead of closing, and the wait ends there with the reason.
+const closedOrFailed = async (fid) => {
+  const f = await frame(fid);
+  const c = last(f);
+  if (c.failedFrom) throw new Error(`${fid}: step ${c.failedFrom} failed and parked for the author: ${c.reason}`);
+  return f.status === 'closed' ? f : null;
+};
 const resume = (fid, k, who, body) => lc('POST', `/frames/${fid}/continuations/${k}/resume`, who, body);
 const types = async (fid) => (await lc('GET', `/frames/${fid}/history`, 'engine')).body.map((x) => x.type);
 
@@ -137,7 +145,7 @@ for (const e of engines) {
   const replay = await resume(a, 'k1', reviewer, { generation: 2, decision: 'approve' });
   o.approve = { status: ok.status, outcome: ok.body?.outcome };
   o.replay = { status: replay.status, error: replay.body?.error };
-  const closed = await until(`${e.id}: the approved step terminates`, async () => { const f = await frame(a); return f.status === 'closed' ? f : null; }, STEP_S);
+  const closed = await until(`${e.id}: the approved step terminates`, () => closedOrFailed(a), STEP_S);
   o.closed = { head: closed.headStatus, lastReturnTemplate: closed.return?.template, history: (await types(a)).filter((x) => x !== 'pod.read') };
   o.blocksAfterClose = (await clonesOf(e, a)).length;
   // A stale upstream takes the escape path.
