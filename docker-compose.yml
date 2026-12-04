@@ -105,6 +105,15 @@ services:
       ENGINE_TOKEN: ${ENGINE_TOKEN:-}
       # The A2A/MCP boundary's token, for the egress provenance log (GOV-SD-28).
       EGRESS_TOKEN: ${EGRESS_TOKEN:-}
+      # K-line frames (RealityEngine_CI#972): the shared starter key (an oracle
+      # PE), each instance's sole-use key (a secret, by instance UUID), each
+      # instance's pod and WebID, the preparer fallback, and the instance UUID
+      # table whose sandbox lane starts nothing.
+      STARTER_TOKEN: ${STARTER_TOKEN:-}
+      STARTER_TOKENS_FILE: /run/secrets/starter-tokens
+      INSTANCE_PODS_FILE: /registry/instance-pods.json
+      INSTANCE_UUIDS_FILE: /registry/instance-uuids.json
+      FALLBACK_PREPARER_WEBID: ${FALLBACK_PREPARER_WEBID:-}
       CSS_ORIGIN: https://assets-css.localhost:13443
       REGISTRY_FILE: /registry/registry.json
       ROLES_FILE: /registry/roles.json
@@ -122,7 +131,7 @@ services:
       - ./runtime:/registry:ro
       - ./runtime/pki/lifecycle:/pki/self:ro
       - ./runtime/pki/ca.crt:/pki/ca.crt:ro
-    secrets: [lifecycle-account]
+    secrets: [lifecycle-account, starter-tokens]
     ports:
       - target: 8443
         published: "${LIFECYCLE_HOST_PORT:-0}"
@@ -137,6 +146,8 @@ secrets:
     file: ${ASSETS_SECRETS_DIR:-${HOME}/.reality-engine/secrets/localAssetStorageStack}/css-seed.json
   lifecycle-account:
     file: ${ASSETS_SECRETS_DIR:-${HOME}/.reality-engine/secrets/localAssetStorageStack}/lifecycle-account.json
+  starter-tokens:
+    file: ${ASSETS_SECRETS_DIR:-${HOME}/.reality-engine/secrets/localAssetStorageStack}/starter-tokens.json
 
 volumes:
   css-data:

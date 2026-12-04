@@ -42,7 +42,13 @@ const writeJson = (file, value, mode) => {
 };
 
 // Writes the seed, the service account and the role list; returns what it did.
-export function provisionAccounts({ secretsDir, runtimeDir, peopleSpec, base = CSS_BASE }) {
+// INSTANCES (RealityEngine_CI#972; owner, 2026-12-04): every engine instance
+// has a pod of its own, an account named for the instance, created when the
+// instance starts. Its WebID, made with the pod, is the preparer of the K-line
+// frames it starts, and its `assets/` container (which grant-assets.js opens
+// to the lifecycle service) holds their observation documents.
+// runtime/instance-pods.json maps each instance UUID to them.
+export function provisionAccounts({ secretsDir, runtimeDir, peopleSpec, base = CSS_BASE, instances = {} }) {
   const people = parsePeople(peopleSpec || undefined);
   fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(secretsDir, 0o700);
@@ -56,6 +62,11 @@ export function provisionAccounts({ secretsDir, runtimeDir, peopleSpec, base = C
   };
   ensure(SERVICE);
   for (const name of Object.keys(people)) ensure(name);
+  for (const name of Object.keys(instances)) {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) throw new Error(`instance "${name}" is not a pod name (a-z, 0-9, -)`);
+    if (name === SERVICE || people[name]) throw new Error(`instance "${name}" is already an account`);
+    ensure(name);
+  }
   writeJson(accountsFile, accounts, 0o600);
   // CSS's seed format: [{ email, password, pods: [{ name }] }].
   writeJson(path.join(secretsDir, 'css-seed.json'),
@@ -67,5 +78,10 @@ export function provisionAccounts({ secretsDir, runtimeDir, peopleSpec, base = C
   for (const [name, list] of Object.entries(people)) roles[webIdOf(name, base)] = list;
   fs.mkdirSync(runtimeDir, { recursive: true });
   writeJson(path.join(runtimeDir, 'roles.json'), { roles }, 0o644);
-  return { existed, added, people, roles, accountsFile };
+  const instancePods = {};
+  for (const [name, uuid] of Object.entries(instances)) {
+    instancePods[uuid] = { name, pod: new URL(`${name}/assets/`, base).href, webId: webIdOf(name, base) };
+  }
+  writeJson(path.join(runtimeDir, 'instance-pods.json'), instancePods, 0o644);
+  return { existed, added, people, roles, accountsFile, instancePods };
 }

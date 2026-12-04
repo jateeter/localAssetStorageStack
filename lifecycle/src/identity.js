@@ -124,7 +124,10 @@ function checkRoles(webId, roles) {
 // --- service tokens ---------------------------------------------------------------
 
 // egress: the A2A/MCP boundary, which records GOV10's decisions (egress.js).
-export const SERVICE_ROLES = ['admin', 'registrar', 'engine', 'egress'];
+// starter: a Perception Engine starting K-line frames with the shared key (an
+// oracle). An instance's sole-use starter key is configured apart
+// (starterTokens), bound to its instance UUID (RealityEngine_CI#972).
+export const SERVICE_ROLES = ['admin', 'registrar', 'engine', 'egress', 'starter'];
 export const MIN_SERVICE_TOKEN = 32;
 
 export function serviceTokens(tokens) {

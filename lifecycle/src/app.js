@@ -3,6 +3,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { Raw, mountFrames } from './frames.js';
+import { mountKlines } from './klines.js';
 import { mountLanes } from './lanes.js';
 import { workflowMetrics } from './metrics.js';
 import { mountInbox } from './inbox.js';
@@ -80,7 +81,12 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // the resuming role reads a frame's documents while it is parked for them.
   // serviceWebId is this service's WebID, kept on those ACLs. Unset, no ACL is
   // written.
-  access = null, serviceWebId = () => null }) {
+  access = null, serviceWebId = () => null,
+  // K-line frames (klines.js; RealityEngine_CI#972): each instance's sole-use
+  // starter key by instance UUID, each instance's pod and its WebID, the
+  // preparer WebID when an instance's pod names none, and the sandbox-lane
+  // instance UUIDs, which start nothing.
+  klines = {} }) {
   engineCheck ||= link.configured ? (e, t) => link.carries(e, t) : async () => 'unchecked';
   const d = () => store.d;
   const receipt = (type, body) => {
@@ -113,6 +119,17 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   const asset = (aid) => { const a = d().assets[aid]; need(a, 404, 'asset not found'); return a; };
 
   const serviceRole = serviceTokens(tokens);
+  // Sole-use starter keys: a token names its instance.
+  const starterDigests = Object.entries(klines.starterTokens || {}).map(([uuid, tok]) => {
+    if (Buffer.byteLength(tok) < 32) throw new Error(`the starter token of ${uuid} is shorter than 32 bytes`);
+    return [uuid, crypto.createHash('sha256').update(tok).digest()];
+  });
+  const starterInstance = (token) => {
+    const d = crypto.createHash('sha256').update(token).digest();
+    let found = null;
+    for (const [uuid, digest] of starterDigests) if (crypto.timingSafeEqual(d, digest)) found = uuid;
+    return found;
+  };
   const roles = roleList({ file: rolesFile, overrides: d().roles });
   const holders = (role) => Object.entries(roles.all()).filter(([, rs]) => rs.includes(role)).map(([w]) => w);
   const reviews = access ? reviewAccess({ d, commit: (e) => commit(e), holders, serviceWebId }, access) : null;
@@ -130,6 +147,8 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     const t = h.startsWith('Bearer ') ? h.slice(7) : '';
     need(t, 401, 'unauthorized');
     if (isCapability(t)) return { kind: 'agent', roles: ['agent'], capability: capabilities.check(t) };
+    const instance = starterInstance(t);
+    if (instance) return { kind: 'service', roles: ['starter'], instance };
     const role = serviceRole(t);
     need(role, 401, 'unauthorized');
     return { kind: 'service', roles: [role] };
@@ -240,12 +259,21 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // `onRepin` is how a new pin reaches the frames that depend on the asset.
   let onRepin = () => {};
   const lanes = mountLanes({ route, need, allow, d, commit: (e) => commit(e), receipt, actor, now, link, readPod, log });
+  let klineApi = null;
   onRepin = mountFrames({
     route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes,
+    verifyTemplate: (t) => (klineApi ? klineApi.verifyTemplate(t) : false),
     beforePin: (a) => (inboxes ? inboxes.link(a) : undefined),
     pod: { create: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.create(...a); },
            write: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.write(...a); } },
     applyPin: (a, pinned, opts) => { applyPin(a, pinned); onRepin(a.id, 'frame-step', opts); }
+  });
+
+  klineApi = mountKlines({
+    route, need, allow, d, commit: (e) => commit(e), receipt, readPod, actor, now, id, frames: onRepin, config: klines,
+    pod: { create: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.create(...a); },
+           write: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.write(...a); } },
+    applyPinOnly: (a, pinned, opts) => { applyPin(a, pinned); onRepin(a.id, 'kline-observation', opts); }
   });
 
   route('GET', '/roles', ({ principal }) => { allow(principal, 'admin'); return [200, roles.all()]; });
