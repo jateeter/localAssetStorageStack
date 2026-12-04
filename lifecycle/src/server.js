@@ -59,6 +59,8 @@ const klines = {
   starterTokens: readJson(process.env.STARTER_TOKENS_FILE, {}),
   instancePods: readJson(process.env.INSTANCE_PODS_FILE, {}),
   fallbackWebId: process.env.FALLBACK_PREPARER_WEBID || '',
+  // The ACS DEFER cap on a governed step's deadline (C3), in ms; default one day.
+  deferMaxMs: Number(process.env.DEFER_MAX_MS) || undefined,
   sandboxInstances: Object.entries(instanceTable.instances || {})
     .filter(([key]) => key.startsWith('sandbox/')).map(([, uuid]) => uuid)
 };

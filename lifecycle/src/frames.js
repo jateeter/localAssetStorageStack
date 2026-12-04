@@ -496,6 +496,34 @@ export function mountFrames(ctx) {
     commit({ type: 'continuation.escaped', assetId: f.frameId, frameId: f.frameId, superseded: c.continuationId, continuationId: k.continuationId, reason, by, receiptId: r.id });
     return { continuation: k, receipt: r.id };
   }
+  // A governed step's deadline (CONTINUATIONS_APPROVAL_CHAIN "Deadlines and
+  // escalation"; RealityEngine_CI#972 C3): ACS DEFER, held here. At the
+  // deadline the decision is deny: the running step's continuation is
+  // superseded under a `deadline-expired` receipt and the frame's lanes are
+  // released, which recycles its clone. Then the ASK: a continuation parked for
+  // a distinct approver (a reviewer, never the preparer), with the governance
+  // contacts and the escalation channel in an `escalation-asked` receipt.
+  // Notifying that channel is not this service's (no channel is wired), so the
+  // receipt says `notified: false`.
+  async function expireDeadline(f, by) {
+    const c = currentOf(f);
+    const deadline = c.deadline;
+    c.status = 'superseded';
+    c.supersededAt = now();
+    c.supersededReason = 'deadline-expired';
+    await ctx.lanes.releaseFrame(f.frameId, by, 'deadline-expired');
+    const denied = receipt('deadline-expired', { frameId: f.frameId, continuationId: c.continuationId, generation: c.generation, deadline, decision: 'deny', by });
+    commit({ type: 'deadline.expired', assetId: f.frameId, frameId: f.frameId, continuationId: c.continuationId, deadline, decision: 'deny', by, receiptId: denied.id });
+    const escalation = c.escalation || {};
+    const k = record(f, { next: c.next, resumableBy: { role: 'reviewer', excludeIdentity: f.preparer }, scopes: c.scopes, onStale: 'k0' },
+      maxGeneration(f) + 1, 'parked', { escapedFrom: c.continuationId, reason: 'deadline-expired', escalation });
+    setHead(f, HEAD.IN_REVIEW);
+    const asked = receipt('escalation-asked', { frameId: f.frameId, superseded: c.continuationId, continuationId: k.continuationId,
+      resumableBy: k.resumableBy, contact: escalation.contact ?? null, channel: escalation.policy ?? null, notified: false, by });
+    commit({ type: 'escalation.asked', assetId: f.frameId, frameId: f.frameId, continuationId: k.continuationId, channel: escalation.policy ?? null, by, receiptId: asked.id });
+    return { denied: denied.id, asked: asked.id, continuation: k };
+  }
+  onRepin.expireDeadline = expireDeadline;
   onRepin.build = buildFrame;
   onRepin.closeWith = closeWith;
   onRepin.parkForAuthor = parkForAuthor;

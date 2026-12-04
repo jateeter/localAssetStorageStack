@@ -46,7 +46,9 @@ test.before(async () => {
       starterTokens: sole,
       instancePods: { [A]: { pod: `${CSS}cpp-1/`, webId: `${CSS}cpp-1/profile/card#me` }, [B]: { pod: `${CSS}lsp-1/` } },
       fallbackWebId: `${CSS}john-teeter/profile/card#me`,
-      sandboxInstances: [SANDBOX]
+      sandboxInstances: [SANDBOX],
+      // C3: the sweep is driven by the test, and DEFER is capped at a minute.
+      deadlineSweepMs: 0, deferMaxMs: 60_000
     }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -174,4 +176,39 @@ test('an oracle records delegates as concurrences or divergences', async () => {
   assert.equal((await call('POST', `/frames/${f.frameId}/concurrences`, sole[B], { instance: B, kline: `${B}:7`, key: key('o') })).status, 403,
     'a delegate holds no key that records');
   assert.equal((await call('POST', `/frames/${f.frameId}/concurrences`, tokens.starter, { instance: SANDBOX, kline: `${SANDBOX}:1`, key: key('o') })).status, 403);
+});
+
+test('a governed deadline expires to deny, releases the clone and asks a distinct reviewer (C3)', async () => {
+  const f = (await open(sole[A], { key: key('sla'), kline: kline(A) })).body;
+  const governed = { ...op(9), governance: { ...op(9).governance, slaSeconds: 900, escalationPolicy: 'pagerduty:ag-ops',
+    contact: { primary: 'ops-primary@example.org' } } };
+  assert.equal((await call('POST', `/klines/frames/${f.frameId}/firings`, sole[A], { step: 9, op: governed })).status, 201);
+  let frame = (await call('GET', `/frames/${f.frameId}`, tokens.engine)).body;
+  const k0 = frame.continuations[0];
+  const ms = Date.parse(k0.deadline) - Date.now();
+  assert.ok(ms > 50_000 && ms <= 60_000, `slaSeconds 900 is capped by deferMaxMs: ${ms} ms`);
+  assert.equal((await call('POST', `/frames/${f.frameId}/continuations/k0/resume`, sole[A], { generation: 1 })).status, 200);
+  assert.deepEqual(await server.klines.sweepDeadlines(Date.now()), [], 'nothing expires before its deadline');
+  const expired = await server.klines.sweepDeadlines(Date.now() + 61_000);
+  assert.equal(expired.length, 1);
+  assert.equal(expired[0].frameId, f.frameId);
+  frame = (await call('GET', `/frames/${f.frameId}`, tokens.engine)).body;
+  assert.equal(frame.continuations[0].status, 'superseded');
+  assert.equal(frame.continuations[0].supersededReason, 'deadline-expired');
+  const ask = frame.continuations.at(-1);
+  assert.equal(ask.status, 'parked');
+  assert.equal(ask.resumableBy.role, 'reviewer');
+  assert.equal(ask.resumableBy.excludeIdentity, frame.preparer, 'the approver is never the preparer');
+  assert.deepEqual(ask.escalation, { policy: 'pagerduty:ag-ops', contact: { primary: 'ops-primary@example.org' } });
+  const events = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    .filter((e) => (e.event ?? e).frameId === f.frameId).map((e) => (e.event ?? e).type);
+  for (const t of ['deadline.set', 'deadline.expired', 'escalation.asked']) assert.ok(events.includes(t), `${t} in ${events}`);
+  assert.deepEqual(await server.klines.sweepDeadlines(Date.now() + 120_000), [], 'an ASK is never denied again');
+});
+
+test('a governed firing without slaSeconds carries no deadline', async () => {
+  const f = (await open(sole[A], { key: key('nosla'), kline: kline(A) })).body;
+  assert.equal((await call('POST', `/klines/frames/${f.frameId}/firings`, sole[A], { step: 3, op: op(3) })).status, 201);
+  const frame = (await call('GET', `/frames/${f.frameId}`, tokens.engine)).body;
+  assert.equal(frame.continuations[0].deadline, undefined);
 });
