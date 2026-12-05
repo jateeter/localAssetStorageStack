@@ -30,6 +30,9 @@ export function mountKlines(ctx) {
   d().klineFrames ||= {}; // starter|key -> frameId
   d().klineIds ||= {}; // kline id -> frameId
   const sandbox = new Set(config.sandboxInstances || []);
+  // The DEFER cap: the session exposure budget's stand-in until
+  // RealityEngine_Manager#388 supplies one (default one day).
+  const deferMaxMs = Number.isFinite(config.deferMaxMs) && config.deferMaxMs > 0 ? config.deferMaxMs : 86_400_000;
   const pods = config.instancePods || {};
 
   // The signing key of template ids, kept with the service's state so a
@@ -158,6 +161,17 @@ export function mountKlines(ctx) {
       provenance: op.provenance ?? [], governance: op.governance };
     const pinned = await revise(f, (doc) => { doc.firings.push(entry); }, actor(principal));
     f.firings += 1;
+    // The deadline (ACS DEFER, C3): the first governed firing with slaSeconds
+    // puts one on the step's continuation, capped by deferMaxMs. A firing
+    // without slaSeconds carries none.
+    const sla = op.governance.slaSeconds;
+    if (f.firings === 1 && Number.isFinite(sla) && sla > 0) {
+      const c = frames.currentOf(f);
+      const ms = Math.min(sla * 1000, deferMaxMs);
+      c.deadline = new Date(Date.parse(now()) + ms).toISOString();
+      c.escalation = { policy: op.governance.escalationPolicy ?? null, contact: op.governance.contact ?? null };
+      commit({ type: 'deadline.set', assetId: f.frameId, frameId: f.frameId, continuationId: c.continuationId, deadline: c.deadline, by: actor(principal) });
+    }
     const r = receipt('kline-fired', { frameId: f.frameId, kline: f.kline.id, step: body.step, revision: pinned.revision, by: actor(principal) });
     return [201, { frame: f, revision: pinned.revision, receipt: r.id }];
   });
@@ -206,5 +220,27 @@ export function mountKlines(ctx) {
     return [201, { verdict, receipt: r.id }];
   });
 
-  return { verifyTemplate, templateId };
+  // The deadline sweep: every open K-line frame whose step's deadline has
+  // passed and has not returned is denied and asked (frames.expireDeadline).
+  async function sweepDeadlines(at = Date.parse(now())) {
+    const expired = [];
+    for (const fid of new Set(Object.values(d().klineIds))) {
+      const f = frames.frame(fid);
+      if (f.status !== 'open') continue;
+      const c = frames.currentOf(f);
+      if (!c?.deadline || c.status === 'superseded' || Date.parse(c.deadline) > at) continue;
+      if (!['captured', 'parked', 'resumed'].includes(c.status)) continue;
+      expired.push({ frameId: fid, ...(await frames.expireDeadline(f, 'lifecycle')) });
+    }
+    return expired;
+  }
+  let sweeping = false;
+  const timer = config.deadlineSweepMs === 0 ? null : setInterval(async () => {
+    if (sweeping) return;
+    sweeping = true;
+    try { await sweepDeadlines(); } catch (e) { console.error(`deadline sweep: ${e.message}`); } finally { sweeping = false; }
+  }, config.deadlineSweepMs || 1000);
+  timer?.unref();
+
+  return { verifyTemplate, templateId, sweepDeadlines, stop: () => timer && clearInterval(timer) };
 }

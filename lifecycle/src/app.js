@@ -371,6 +371,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // server.js starts the inbox watchers once the service identity is ready.
   server.inboxes = inboxes;
   server.reviews = reviews;
-  server.on('close', () => inboxes?.stop());
+  server.on('close', () => { inboxes?.stop(); klineApi?.stop(); });
+  server.klines = klineApi;
   return server;
 }
