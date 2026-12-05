@@ -34,7 +34,9 @@ export const REPO = 'localAssetStorageStack';
 // The tokens a checkout's .env must hold to be migrated (the original three),
 // and every token the lifecycle takes.
 export const MIGRATED_TOKEN_KEYS = ['ADMIN_TOKEN', 'REGISTRAR_TOKEN', 'ENGINE_TOKEN'];
-export const TOKEN_KEYS = [...MIGRATED_TOKEN_KEYS, 'EGRESS_TOKEN'];
+// STARTER_TOKEN, the shared starter key of K-line frames (RealityEngine_CI#972),
+// is appended to an existing home as EGRESS_TOKEN was.
+export const TOKEN_KEYS = [...MIGRATED_TOKEN_KEYS, 'EGRESS_TOKEN', 'STARTER_TOKEN'];
 
 export function secretsHome(env = process.env) {
   const base = env.RE_SECRETS_DIR

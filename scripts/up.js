@@ -13,7 +13,9 @@
 //    service file, not the RealityEngine instance registry.
 // 5. Grant the lifecycle service read and write on each person's assets/
 //    container (scripts/grant-assets.js; ROADMAP phase 3).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -110,11 +112,33 @@ const fromDotEnv = (name) => {
   const line = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.startsWith(`${name}=`));
   return line ? line.slice(name.length + 1).trim().replace(/^(['"])(.*)\1$/, '$2') : undefined;
 };
+// The universe's engine instances, each with a pod of its own and a sole-use
+// starter key (RealityEngine_CI#972): ASSETS_INSTANCES names a JSON file
+// {"<instance id>": "<instance uuid>"}, written by RealityEngine_CI
+// startUniverse.sh --assets. The keys go to the secrets home
+// (starter-tokens.json, 0600, a compose secret); a key once issued is kept.
+const instances = (() => {
+  const file = process.env.ASSETS_INSTANCES;
+  if (!file) return {};
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { fail(`ASSETS_INSTANCES: ${e.message}`); }
+})();
 let accounts;
 try {
   accounts = provisionAccounts({ secretsDir, runtimeDir: path.join(root, 'runtime'),
-    peopleSpec: process.env.ASSETS_PEOPLE ?? fromDotEnv('ASSETS_PEOPLE') });
+    peopleSpec: process.env.ASSETS_PEOPLE ?? fromDotEnv('ASSETS_PEOPLE'), instances });
 } catch (e) { fail(e.message); }
+{
+  const file = path.join(secretsDir, 'starter-tokens.json');
+  const held = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  for (const uuid of Object.values(instances)) held[uuid] ||= crypto.randomBytes(33).toString('base64url');
+  fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(held, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+  fs.chmodSync(file, 0o600);
+  // The instance UUID table, whose sandbox lane the lifecycle refuses: not a secret.
+  const table = path.join(process.env.RE_INSTANCE_STATE_DIR || path.join(os.homedir(), '.reality-engine'), 'instance-uuids.json');
+  const copy = path.join(root, 'runtime', 'instance-uuids.json');
+  if (fs.existsSync(table)) fs.copyFileSync(table, copy); else if (!fs.existsSync(copy)) fs.writeFileSync(copy, '{}\n');
+}
 if (accounts.added.length) console.log(`up.js: new accounts: ${accounts.added.join(', ')}`);
 
 // --- 4. start ---------------------------------------------------------------

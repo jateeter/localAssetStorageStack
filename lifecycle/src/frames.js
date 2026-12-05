@@ -28,7 +28,11 @@ export const HEAD = Object.freeze({
 // never among them: those are resumptions, and agents never resume.
 export const AGENT_SCOPES = ['frame:read', 'frame:return', 'pod:read', 'pod:write'];
 const DEFAULT_SCOPES = ['frame:read', 'frame:return', 'pod:read'];
-const RESUMERS = ['engine', 'reviewer', 'author'];
+// `starter`: a Perception Engine that started a K-line frame (RealityEngine_CI
+// CONTINUATIONS_APPROVAL_CHAIN "Frames started by a Perception Engine"). Only
+// the principal that started the frame resumes it: its instance's sole-use
+// key, or the shared key for a shared frame.
+const RESUMERS = ['engine', 'reviewer', 'author', 'starter'];
 const OPEN = (status) => status === 'captured' || status === 'parked';
 
 export class Raw {
@@ -64,13 +68,21 @@ export function mountFrames(ctx) {
     need(next && typeof next.engineId === 'string' && next.engineId && typeof next.templateId === 'string' && next.templateId,
       400, 'next must name an engineId and a templateId');
     // Rule 1: a clone id is <machineId>.<instance>.<envelope>; machine ids hold no dot.
-    need(!next.templateId.includes('.'), 400, 'a continuation names a template, never a clone');
+    // A K-line frame's template id is machine.ces.template-based and signed by
+    // this service (owner, 2026-12-04), so it carries dots and is admitted
+    // only when its signature verifies: it cannot be forged into a clone id.
+    need(!next.templateId.includes('.') || (ctx.verifyTemplate && ctx.verifyTemplate(next.templateId)),
+      400, 'a continuation names a template, never a clone');
     return { engineId: next.engineId, templateId: next.templateId };
   }
   function checkResumer(f, resumableBy) {
     need(resumableBy && RESUMERS.includes(resumableBy.role), 400, `resumableBy.role must be one of ${RESUMERS.join(', ')}`);
     const out = { role: resumableBy.role };
-    if (resumableBy.role !== 'engine') {
+    if (resumableBy.role === 'starter') {
+      // The starter that may resume: an instance UUID (a sole-use key) or 'shared'.
+      need(typeof resumableBy.starter === 'string' && resumableBy.starter, 400, 'a starter continuation names its starter');
+      out.starter = resumableBy.starter;
+    } else if (resumableBy.role !== 'engine') {
       // A person's step: the approver is never the preparer unless told otherwise
       // explicitly, and an explicit identity must be a WebID.
       const ex = resumableBy.excludeIdentity === undefined || resumableBy.excludeIdentity === 'preparer' ? f.preparer : resumableBy.excludeIdentity;
@@ -133,6 +145,11 @@ export function mountFrames(ctx) {
   // ── build ──────────────────────────────────────────────────────────────────
   route('POST', '/frames', async ({ body, principal }) => {
     allow(principal, 'engine', 'registrar');
+    return buildFrame(body, principal);
+  });
+  // Builds a frame from a POST /frames body; K-line frames (klines.js) build
+  // through it too, with `extra` fields kept on the frame.
+  async function buildFrame(body, principal, extra = {}) {
     need(Array.isArray(body.documents) && body.documents.length, 400, 'documents required');
     need(isWebId(body.preparer), 400, 'preparer must be a WebID');
     const kase = body.case || {};
@@ -162,7 +179,8 @@ export function mountFrames(ctx) {
       headKey, preparer: body.preparer, documents, upstreamRefs, action: body.action ?? null, arguments: body.arguments ?? null,
       return: null, continuations: [], current: null, status: 'open', headStatus: null, pointer: null, createdAt: now(),
       // What the frame's lanes report (lanes.js): set as the observations happen.
-      observed: { pinned: false, approved: false, rework: false }
+      observed: { pinned: false, approved: false, rework: false },
+      ...extra
     };
     const first = body.first || {};
     const spec = { next: checkNext(first.next), resumableBy: checkResumer(f, first.resumableBy || { role: 'engine' }), scopes: checkScopes(first.scopes), onStale: 'k0' };
@@ -181,7 +199,7 @@ export function mountFrames(ctx) {
     const r = receipt('frame-built', { frameId: f.frameId, headKey, preparer: f.preparer, documents: pins(f), continuationId: 'k0', generation: 1, by });
     commit({ type: 'frame.built', assetId: f.frameId, frameId: f.frameId, headKey, documents: pins(f), by, receiptId: r.id });
     return [201, f];
-  });
+  }
 
   // The engine side's work list (and its recovery after a restart): every
   // frame, or those with ?status=open, each with its current continuation.
@@ -259,7 +277,10 @@ export function mountFrames(ctx) {
     need(principal.kind !== 'agent', 403, 'an agent never resumes a continuation');
     const { role, excludeIdentity } = c.resumableBy;
     if (role === 'engine') allow(principal, 'engine');
-    else {
+    else if (role === 'starter') {
+      allow(principal, 'starter');
+      need((principal.instance ?? 'shared') === c.resumableBy.starter, 403, 'only the starter that started this frame resumes it');
+    } else {
       need(principal.kind === 'person', 403, `continuation is resumed by a ${role}`);
       allow(principal, role);
       need(!excludeIdentity || principal.webId !== excludeIdentity, 403, 'the approver must not be the preparer');
@@ -268,7 +289,7 @@ export function mountFrames(ctx) {
     // Rule 4: pinned.
     if (!(await pinnedHolds(c))) return [200, escape(f, c, 'pod changed since pin', by)];
     // A person's step is a decision.
-    if (role !== 'engine') {
+    if (role !== 'engine' && role !== 'starter') {
       need(['approve', 'rework'].includes(body.decision), 400, 'decision must be approve or rework');
       const primary = f.documents[0];
       const x = { id: id('disp'), assetId: primary.assetId, frameId: f.frameId, revision: c.pinned.revision, sha256: c.pinned.sha256,
@@ -284,7 +305,7 @@ export function mountFrames(ctx) {
     c.resumedAt = now();
     c.resumedBy = by;
     f.observed.rework = false;
-    if (role !== 'engine') { c.decision = body.decision; f.observed.approved = true; setHead(f, HEAD.APPROVED); }
+    if (role !== 'engine' && role !== 'starter') { c.decision = body.decision; f.observed.approved = true; setHead(f, HEAD.APPROVED); }
     const r = receipt('continuation-resumed', { frameId: f.frameId, continuationId: c.continuationId, generation: c.generation, pinned: c.pinned, next: c.next, decision: c.decision ?? null, engineCheck: carried, by });
     commit({ type: 'continuation.resumed', assetId: f.frameId, frameId: f.frameId, continuationId: c.continuationId, generation: c.generation, engineCheck: carried, by, receiptId: r.id });
     const out = { outcome: 'resume', next: c.next, continuation: c, engineCheck: carried, receipt: r.id };
@@ -425,7 +446,7 @@ export function mountFrames(ctx) {
   // Called by the revision route once the new pin is applied. Rule 4 by another
   // road: the open frames that depend on the asset take the escape path now,
   // rather than discovering it at resume.
-  return function onRepin(assetId, by, { except } = {}) {
+  const onRepin = function onRepin(assetId, by, { except } = {}) {
     const a = asset(assetId);
     for (const f of Object.values(d().frames)) {
       if (f.status !== 'open' || f.frameId === except) continue;
@@ -446,4 +467,39 @@ export function mountFrames(ctx) {
       }
     }
   };
+
+  // ── K-line frames (klines.js): the frame operations a K-line's boundaries take ──
+  // Closes a frame with a receipt carrying OUTCOME and its details, superseding
+  // whatever continuation is still open. A frame never closes silently.
+  async function closeWith(f, outcome, details, by) {
+    for (const c of f.continuations) {
+      if (OPEN(c.status)) { c.status = 'superseded'; c.supersededAt = now(); c.supersededReason = `kline ${outcome}`; }
+    }
+    f.status = 'closed';
+    f.closedAt = now();
+    f.klineOutcome = { outcome, ...details };
+    setHead(f, HEAD.CLOSED);
+    await ctx.lanes.releaseFrame(f.frameId, by, 'closed');
+    const r = receipt('frame-closed', { frameId: f.frameId, headKey: f.headKey, kline: f.kline?.id ?? null, outcome, ...details, by });
+    commit({ type: 'frame.closed', assetId: f.frameId, frameId: f.frameId, headKey: f.headKey, outcome, by, receiptId: r.id });
+    return r;
+  }
+  // The escape path to the case's author (an interrupted K-line): the open
+  // continuation is superseded and a re-run parked for an author, with the reason.
+  function parkForAuthor(f, reason, by) {
+    const c = currentOf(f);
+    if (OPEN(c.status)) { c.status = 'superseded'; c.supersededAt = now(); c.supersededReason = reason; }
+    const k = record(f, { next: c.next, resumableBy: { role: 'author', excludeIdentity: null }, scopes: c.scopes, onStale: 'k0' },
+      maxGeneration(f) + 1, 'captured', { escapedFrom: c.continuationId, reason });
+    setHead(f, HEAD.STALE);
+    const r = receipt('continuation-escaped', { frameId: f.frameId, superseded: c.continuationId, continuationId: k.continuationId, reason, by });
+    commit({ type: 'continuation.escaped', assetId: f.frameId, frameId: f.frameId, superseded: c.continuationId, continuationId: k.continuationId, reason, by, receiptId: r.id });
+    return { continuation: k, receipt: r.id };
+  }
+  onRepin.build = buildFrame;
+  onRepin.closeWith = closeWith;
+  onRepin.parkForAuthor = parkForAuthor;
+  onRepin.frame = frame;
+  onRepin.currentOf = currentOf;
+  return onRepin;
 }

@@ -48,3 +48,18 @@ test('provisioning writes the seed, the service account and the role list, and i
   assert.deepEqual(Object.keys(read(path.join(runtimeDir, 'roles.json')).roles).sort(), [webIdOf('bob'), webIdOf('carol')]);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('every engine instance gets a pod of its own, mapped by UUID (RealityEngine_CI#972)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'instances-'));
+  const secretsDir = path.join(dir, 'secrets');
+  const runtimeDir = path.join(dir, 'runtime');
+  const uuid = '019a0000-0000-7000-8000-00000000000a';
+  const out = provisionAccounts({ secretsDir, runtimeDir, peopleSpec: 'alice:author', instances: { 'cpp-1': uuid } });
+  assert.ok(out.added.includes('cpp-1'), 'the instance has an account and a pod');
+  const pods = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'instance-pods.json'), 'utf8'));
+  assert.deepEqual(pods[uuid], { name: 'cpp-1', pod: 'https://assets-css.localhost:13443/cpp-1/assets/', webId: webIdOf('cpp-1') });
+  const roles = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'roles.json'), 'utf8')).roles;
+  assert.equal(roles[webIdOf('cpp-1')], undefined, 'an instance holds no person role');
+  assert.throws(() => provisionAccounts({ secretsDir, runtimeDir, peopleSpec: 'alice:author', instances: { alice: uuid } }), /already an account/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

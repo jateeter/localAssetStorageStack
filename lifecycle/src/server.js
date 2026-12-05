@@ -16,7 +16,9 @@ const tokens = {
   admin: process.env.ADMIN_TOKEN,
   registrar: process.env.REGISTRAR_TOKEN,
   engine: process.env.ENGINE_TOKEN,
-  egress: process.env.EGRESS_TOKEN
+  egress: process.env.EGRESS_TOKEN,
+  // The shared starter key: an oracle PE starting K-line frames (RealityEngine_CI#972).
+  starter: process.env.STARTER_TOKEN
 };
 if (!Object.values(tokens).some(Boolean) || Object.values(tokens).some((t) => t && Buffer.byteLength(t) < MIN_SERVICE_TOKEN)) {
   fail(`Configure ADMIN_TOKEN, REGISTRAR_TOKEN and ENGINE_TOKEN (at least ${MIN_SERVICE_TOKEN} bytes each)`);
@@ -46,8 +48,24 @@ const identity = serviceIdentity({
 });
 let identityState = { status: 'provisioning' };
 
+// K-line frames (RealityEngine_CI#972): each instance's sole-use starter key,
+// its pod and WebID, the preparer fallback, and the sandbox-lane instances.
+const readJson = (file, fallback) => {
+  if (!file) return fallback;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+};
+const instanceTable = readJson(process.env.INSTANCE_UUIDS_FILE, {});
+const klines = {
+  starterTokens: readJson(process.env.STARTER_TOKENS_FILE, {}),
+  instancePods: readJson(process.env.INSTANCE_PODS_FILE, {}),
+  fallbackWebId: process.env.FALLBACK_PREPARER_WEBID || '',
+  sandboxInstances: Object.entries(instanceTable.instances || {})
+    .filter(([key]) => key.startsWith('sandbox/')).map(([, uuid]) => uuid)
+};
+
 const server = createApp({
   tokens,
+  klines,
   store: new Store(process.env.DATA_FILE || `${dataDir}/state.json`),
   podOrigin: cssOrigin,
   registryFile: process.env.REGISTRY_FILE || '',
