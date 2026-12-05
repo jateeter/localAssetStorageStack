@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Raw, mountFrames } from './frames.js';
 import { mountLanes } from './lanes.js';
 import { workflowMetrics } from './metrics.js';
@@ -34,12 +35,37 @@ export class Store {
   constructor(file) {
     this.file = file;
     this.d = { assets: {}, findings: {}, dispositions: {}, receipts: {}, roles: {}, frames: {}, heads: {}, egress: {} };
-    if (file && fs.existsSync(file)) this.d = { ...this.d, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
+    if (file && fs.existsSync(file)) {
+      const text = fs.readFileSync(file, 'utf8');
+      let saved;
+      try { saved = JSON.parse(text); } catch (e) {
+        // Refuse to start, naming the file, rather than crash-loop on a parse
+        // error. An unreadable state is never replaced by an empty one here:
+        // the operator restores it or moves it aside (the event log is kept).
+        const blank = text.length > 0 && !/[^\u0000]/.test(text);
+        throw new Error(`state ${file} is unreadable (${text.length} bytes${blank ? ', all zero bytes: a write lost to a full disk' : ''}): ` +
+          `${e.message}. Restore it, or move it aside to start with empty state; the event log is not touched.`);
+      }
+      this.d = { ...this.d, ...saved };
+    }
   }
+  // Durable replace: the new state is on disk before it replaces the old, so a
+  // write that fails (a full disk) leaves the old state, never a zero-filled
+  // one. Docker's VM disk can accept a write the host cannot keep; an fsync
+  // surfaces that before the rename (2026-12-04, 27 MB of zero bytes).
   save() {
     if (!this.file) return;
-    fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.d));
-    fs.renameSync(`${this.file}.tmp`, this.file);
+    const tmp = `${this.file}.tmp`;
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify(this.d));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, this.file);
+    const dir = fs.openSync(path.dirname(this.file), 'r');
+    try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
   }
 }
 
