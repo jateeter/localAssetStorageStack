@@ -1,6 +1,6 @@
 {
   "name": "transport-profile/signature-algorithms",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "decidedBy": "owner, 2026-12-14: the transport profile's signature list is kept as an asset library within the lifecycle service",
   "profile": "RealityEngine_CI config/transport-profile.json",
   "description": "The TLS 1.3 signature schemes a RealityEngine endpoint offers, in preference order: in its CertificateRequest when it asks for a client certificate, and in its ClientHello as a client. They are Go crypto/tls's TLS 1.3 defaults, which RealityEngine_GO offers by construction. The install's own certificates are ECDSA P-384 with ecdsa-with-SHA384, the second entry. OpenSSL's default list (33 schemes, ML-DSA and SLH-DSA among them) is refused with decode_error by LibreSSL clients such as macOS curl, which is why an endpoint built on OpenSSL sets this list instead (RealityEngine_LSP#245).",
@@ -20,6 +20,7 @@
   "consumers": [
     "localAssetStorageStack lifecycle: its own TLS listener (src/app.js tlsServerOptions)",
     "RealityEngine_LSP src/tls.lisp +tls-signature-algorithms+",
+    "RealityEngine_CPP src/http.cpp kProfileSigalgs (server and client, 2026-12-14)",
     "RealityEngine_GO: crypto/tls defaults, the source of this list"
   ]
 }
