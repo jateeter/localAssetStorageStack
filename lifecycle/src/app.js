@@ -287,9 +287,25 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     const reviewer = self(principal, body.reviewer, 'reviewer');
     const prior = Object.values(d().dispositions).find((x) => x.assetId === a.id && x.revision === a.current.revision && x.reviewer === reviewer);
     need(!prior, 409, 'reviewer already dispositioned this revision');
+    // An approval's approver is validated (owner, 2026-12-14): a person signed
+    // in with Solid-OIDC who holds the reviewer role, and, where the domain's
+    // rules say so, never the preparer of a frame that holds the asset. With no
+    // preparer on record the approval cannot be validated, and is refused.
+    let approval = null;
+    if (body.decision === 'approve') {
+      need(principal.kind === 'person' && principal.roles.includes('reviewer'), 403, 'an approval comes from a signed-in reviewer');
+      const excludes = held.rules.dispositions.approverExcludes || 'none';
+      if (excludes === 'preparer') {
+        need(held.preparers.length, 409, 'no preparer is on record for this asset: the approver cannot be validated');
+        need(!held.preparers.includes(reviewer), 403, 'the approver is the preparer');
+      }
+      approval = { approver: reviewer, role: 'reviewer', excluded: excludes === 'preparer' ? held.preparers : [],
+        rules: held.rules.domain ? { domain: held.rules.domain, version: held.rules.version } : null };
+    }
     const x = { id: id('disp'), assetId: a.id, revision: a.current.revision, reviewer, decision: body.decision, findingIds: body.findingIds || [], createdAt: now() };
+    if (approval) x.receipt = receipt('approval-validated', { assetId: a.id, revision: x.revision, dispositionId: x.id, ...approval }).id;
     d().dispositions[x.id] = x;
-    commit({ type: 'disposition.recorded', assetId: a.id, dispositionId: x.id, revision: x.revision, decision: x.decision, by: actor(principal) });
+    commit({ type: 'disposition.recorded', assetId: a.id, dispositionId: x.id, revision: x.revision, decision: x.decision, by: actor(principal), ...(x.receipt ? { receiptId: x.receipt } : {}) });
     return [201, x];
   });
   // The assetID frame and its continuations (ROADMAP phase 4, frames.js).

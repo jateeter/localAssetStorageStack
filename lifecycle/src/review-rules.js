@@ -32,7 +32,7 @@ export const BASELINE = Object.freeze({
     reviewer: { decisions: ['approve', 'rework'], excludeIdentity: 'preparer', mayWaiveExclusion: true },
     author: { decisions: ['approve', 'rework'], excludeIdentity: 'preparer', mayWaiveExclusion: true }
   },
-  dispositions: { decisions: ['accept', 'reject', 'rework', 'approve'] },
+  dispositions: { decisions: ['accept', 'reject', 'rework', 'approve'], approverExcludes: 'none' },
   agentScopes: [...AGENT_SCOPE_CEILING]
 });
 
@@ -58,6 +58,9 @@ export function rulesProblems(r) {
   }
   if (!strings(r.dispositions?.decisions) || !r.dispositions.decisions.every((x) => BASELINE.dispositions.decisions.includes(x))) {
     p.push(`dispositions.decisions must be drawn from ${BASELINE.dispositions.decisions.join(', ')}`);
+  }
+  if (r.dispositions?.approverExcludes !== undefined && !['preparer', 'none'].includes(r.dispositions.approverExcludes)) {
+    p.push('dispositions.approverExcludes must be preparer or none');
   }
   if (!strings(r.agentScopes) || !r.agentScopes.every((x) => AGENT_SCOPE_CEILING.includes(x))) {
     p.push(`agentScopes must be drawn from ${AGENT_SCOPE_CEILING.join(', ')}`);
@@ -111,13 +114,17 @@ export function reviewRules({ d, loaded }) {
       return (frame?.rules && pinned(frame.rules.sha256)) || BASELINE;
     },
     // The rules for a disposition on an asset: those of the open frames that
-    // hold it. Two domains disagreeing on one asset is refused by the caller.
+    // hold it, else those of the frames that held it (a closed IFRS frame's
+    // asset stays under the IFRS rules). Two domains disagreeing on one asset
+    // is refused by the caller. `preparers` are every holding frame's preparer,
+    // whom an approver is validated against.
     forAsset(assetId) {
-      const shas = new Set(Object.values(d().frames || {})
-        .filter((f) => f.status === 'open' && f.documents.some((x) => x.assetId === assetId) && f.rules)
-        .map((f) => f.rules.sha256));
+      const holding = Object.values(d().frames || {}).filter((f) => f.documents.some((x) => x.assetId === assetId));
+      const open = holding.filter((f) => f.status === 'open');
+      const shas = new Set((open.length ? open : holding).filter((f) => f.rules).map((f) => f.rules.sha256));
       if (shas.size > 1) return { error: 'the asset is held by frames under different review rules' };
-      return { rules: shas.size ? pinned([...shas][0]) : BASELINE };
+      const preparers = [...new Set(holding.map((f) => f.preparer).filter(Boolean))];
+      return { rules: shas.size ? pinned([...shas][0]) : BASELINE, preparers };
     },
     list() {
       return [...loaded.byDomain.values()].map(({ rules, sha256 }) => ({
