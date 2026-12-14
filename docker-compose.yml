@@ -36,7 +36,7 @@ services:
   assets-css:
     <<: *hardening
     labels: *labels
-    image: solidproject/community-server:7.3.0
+    image: solidproject/community-server:7.3.1
     command:
       - "-c"
       - "/config/config.json"
