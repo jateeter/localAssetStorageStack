@@ -28,8 +28,58 @@ export const LANES = Object.freeze([
 const FIRST = LANES[0].cell;
 const WIDTH = LANES.length;
 const ZEROS = LANES.map(() => 0);
+const RESERVED_SET = new Set(LANES.map((l) => l.cell));
+// Non-lane input slices of the 16-cell clone input quarter (GOV-R19, TD-R07):
+// cells 0–1 (low) and cells 8–15 (high). Kept separate from reserved cells 2–7
+// so a single block writer never overlaps the lifecycle lane source.
+const INPUT_QUARTER = 16;
+const LOW_SLICE = Object.freeze({ offset: 0, length: 2, zeros: [0, 0] });
+const HIGH_SLICE = Object.freeze({ offset: 8, length: 8, zeros: [0, 0, 0, 0, 0, 0, 0, 0] });
 // RealityEngine_CI SURFACE_SPEC.md, "The clone space".
 const BAND = { offset: 20480, length: 65536 };
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toScalar = (v) => {
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1) return v;
+  return 0;
+};
+
+function parseCellMapping(raw, name, inputLength, claimed, need) {
+  if (raw === undefined || raw === null) return null;
+  need(isPlainObject(raw), 400, `${name} must be a JSON object`);
+  const limit = Math.min(inputLength, INPUT_QUARTER);
+  const out = {};
+  for (const [key, cell] of Object.entries(raw)) {
+    need(typeof key === 'string' && key.length > 0, 400, `${name} keys must be non-empty strings`);
+    need(Number.isInteger(cell) && cell >= 0 && cell < limit, 400, `${name}.${key} cell ${cell} out of clone input bounds [0..${limit - 1}]`);
+    need(!RESERVED_SET.has(cell), 400, `${name}.${key} cannot target reserved lane cell ${cell} (cells 2-7 are lifecycle lanes)`);
+    need(!claimed.has(cell), 400, `${name}.${key} cell ${cell} is already claimed by another mapping`);
+    claimed.add(cell);
+    out[key] = cell;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function nonLaneValues(f, factsMapping, responseMapping) {
+  const low = [...LOW_SLICE.zeros];
+  const high = [...HIGH_SLICE.zeros];
+  let hasLow = false;
+  let hasHigh = false;
+  const assign = (cell, val) => {
+    if (cell < LOW_SLICE.length) { low[cell] = val; hasLow = true; }
+    else { high[cell - HIGH_SLICE.offset] = val; hasHigh = true; }
+  };
+  const facts = f.facts || {};
+  if (factsMapping) {
+    for (const [key, cell] of Object.entries(factsMapping)) assign(cell, toScalar(facts[key]));
+  }
+  const ret = isPlainObject(f.return) ? f.return : null;
+  if (responseMapping) {
+    for (const [key, cell] of Object.entries(responseMapping)) assign(cell, ret ? toScalar(ret[key]) : 0);
+  }
+  return { low: hasLow ? low : null, high: hasHigh ? high : null };
+}
 
 export function laneValues(f, current) {
   const o = f.observed || {};
@@ -51,41 +101,63 @@ export function mountLanes(ctx) {
   const frameOf = (fid) => { const f = d().frames[fid]; need(f, 404, 'frame not found'); return f; };
   const currentOf = (f) => f.continuations.find((x) => x.continuationId === f.current);
 
-  // Writes values to a block's lane source, declaring it on its PE the first
+  // Writes values to a block's sensor source, declaring it on its PE the first
   // time (or again, if the PE has lost it, e.g. after a restart).
   const declared = new Set();
-  async function writeLanes(a, values) {
-    const key = `${a.engineId}|${a.block}`;
+  async function writeSource(engineId, sourceId, sensorId, name, region, values) {
+    const key = `${engineId}|${sourceId}`;
     if (declared.has(key)) {
-      try { return await link.push(a.engineId, a.sensorId, values); } catch { declared.delete(key); }
+      try { return await link.push(engineId, sensorId, values); } catch { declared.delete(key); }
     }
     // The full sensor shape every voting PE accepts, declared inactive: a
     // value earns activity.
     // A PE may already hold it from before this process started: a refused
     // declaration still tries the push, which is what has to succeed.
     try {
-      await link.declare(a.engineId, {
-        id: a.sourceId, type: 'sensor', name: `lifecycle lanes ${a.engineId} block ${a.block}`, sensorId: a.sensorId, region: a.region,
+      await link.declare(engineId, {
+        id: sourceId, type: 'sensor', name, sensorId, region,
         lastValue: [], lastUpdated: null, ttlMs: 24 * 3600 * 1000, origin: 'lifecycle', active: false
       });
     } catch { /* the push below decides */ }
     declared.add(key);
-    return link.push(a.engineId, a.sensorId, values);
+    return link.push(engineId, sensorId, values);
+  }
+  const writeLanes = (a, values) =>
+    writeSource(a.engineId, a.sourceId, a.sensorId, `lifecycle lanes ${a.engineId} block ${a.block}`, a.region, values);
+
+  async function writeNonLanes(a, low, high) {
+    if (a.factsSources?.low && low) {
+      const s = a.factsSources.low;
+      await writeSource(a.engineId, s.sourceId, s.sensorId, `lifecycle facts low ${a.engineId} block ${a.block}`, s.region, low);
+    }
+    if (a.factsSources?.high && high) {
+      const s = a.factsSources.high;
+      await writeSource(a.engineId, s.sourceId, s.sensorId, `lifecycle facts high ${a.engineId} block ${a.block}`, s.region, high);
+    }
   }
 
-  // Pushes a frame's lanes to every live allocation it holds. A failure is
-  // recorded on the allocation and in the log; it never fails the change that
-  // caused it, and never passes silently.
+  // Pushes a frame's lanes (and any mapped non-lane facts/completions) to
+  // every live allocation it holds. A failure is recorded on the allocation
+  // and in the log; it never fails the change that caused it, and never passes
+  // silently.
   async function refresh(frameId) {
     const f = d().frames[frameId];
     if (!f) return;
     const values = laneValues(f, currentOf(f));
     for (const a of live().filter((x) => x.frameId === frameId)) {
       a.values = values;
+      const nl = (a.factsMapping || a.responseMapping) ? nonLaneValues(f, a.factsMapping, a.responseMapping) : null;
+      if (nl) {
+        if (nl.low) a.lowValues = nl.low;
+        if (nl.high) a.highValues = nl.high;
+      }
       a.pushedAt = now();
       if (!link.configured) continue;
-      try { await writeLanes(a, values); delete a.error; }
-      catch (e) {
+      try {
+        await writeLanes(a, values);
+        if (nl) await writeNonLanes(a, nl.low, nl.high);
+        delete a.error;
+      } catch (e) {
         a.error = e.message;
         commit({ type: 'lanes.push-failed', assetId: frameId, frameId, cloneId: a.cloneId, error: e.message, by: 'lifecycle' });
       }
@@ -94,10 +166,15 @@ export function mountLanes(ctx) {
 
   async function release(a, by, why) {
     if (link.configured) {
-      try { await writeLanes(a, ZEROS); delete a.error; }
-      catch (e) { a.error = e.message; }
+      try {
+        await writeLanes(a, ZEROS);
+        if (a.factsSources) await writeNonLanes(a, a.factsSources.low ? LOW_SLICE.zeros : null, a.factsSources.high ? HIGH_SLICE.zeros : null);
+        delete a.error;
+      } catch (e) { a.error = e.message; }
     }
     a.values = ZEROS;
+    if (a.factsSources?.low) a.lowValues = [...LOW_SLICE.zeros];
+    if (a.factsSources?.high) a.highValues = [...HIGH_SLICE.zeros];
     a.status = 'released';
     a.releasedAt = now();
     a.releasedBecause = why;
@@ -145,13 +222,29 @@ export function mountLanes(ctx) {
       need(!missing.length, 409, `${c.next.templateId} does not declare input cells ${missing.join(', ')} reserved`);
       reserved = 'reserved';
     }
+    const claimed = new Set();
+    const factsMapping = parseCellMapping(body.factsMapping, 'factsMapping', input.length, claimed, need);
+    const responseMapping = parseCellMapping(body.responseMapping, 'responseMapping', input.length, claimed, need);
+    const nl = (factsMapping || responseMapping) ? nonLaneValues(f, factsMapping, responseMapping) : null;
+    const factsSources = nl ? {
+      ...(nl.low ? { low: { sourceId: `lifecycle-facts-low-${body.engineId}-block-${block}`, sensorId: `lifecycle.facts.low.${body.engineId}.block-${block}`, region: { offset: input.offset, length: LOW_SLICE.length } } } : {}),
+      ...(nl.high ? { high: { sourceId: `lifecycle-facts-high-${body.engineId}-block-${block}`, sensorId: `lifecycle.facts.high.${body.engineId}.block-${block}`, region: { offset: input.offset + HIGH_SLICE.offset, length: HIGH_SLICE.length } } } : {})
+    } : null;
     const a = {
       allocationId: `lanes-${body.cloneId}`, frameId: f.frameId, continuationId: c.continuationId, engineId: body.engineId,
       cloneId: body.cloneId, generation: body.generation, templateId: c.next.templateId, region, reserved,
       block, sourceId: `lifecycle-${body.engineId}-block-${block}`, sensorId: `lifecycle.${body.engineId}.block-${block}`, status: 'live', allocatedAt: now(),
-      wired: link.configured, values: laneValues(f, c)
+      wired: link.configured, values: laneValues(f, c),
+      ...(factsMapping ? { factsMapping } : {}),
+      ...(responseMapping ? { responseMapping } : {}),
+      ...(factsSources ? { factsSources } : {}),
+      ...(nl?.low ? { lowValues: nl.low } : {}),
+      ...(nl?.high ? { highValues: nl.high } : {})
     };
-    if (link.configured) await writeLanes(a, a.values);
+    if (link.configured) {
+      await writeLanes(a, a.values);
+      if (nl) await writeNonLanes(a, nl.low, nl.high);
+    }
     d().lanes[a.allocationId] = a;
     const by = actor(principal);
     const r = receipt('lanes-allocated', { frameId: f.frameId, cloneId: a.cloneId, engineId: a.engineId, generation: a.generation, region, wired: a.wired, by });
