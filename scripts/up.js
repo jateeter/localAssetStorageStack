@@ -56,6 +56,20 @@ for (const name of ['assets-css', 'assets-dokieli', 'lifecycle']) {
 fs.rmSync(path.join(linkDir, 'ca.crt'), { force: true });
 fs.symlinkSync(css.ca, path.join(linkDir, 'ca.crt'));
 const composeEnv = { ...process.env };
+// The domains' review rules live with the domains, in RealityEngine_Machines
+// domains/review-rules/ (owner, 2026-12-14; localAssetStorageStack#8), and the
+// lifecycle enacts them. RE_MACHINES_DIR names the Machines checkout, else the
+// sibling. Without one the lifecycle gets an empty directory and holds every
+// frame to its baseline, and that is said here, not hidden.
+{
+  const machines = process.env.RE_MACHINES_DIR || path.resolve(root, '..', 'RealityEngine_Machines');
+  const rules = path.join(machines, 'domains', 'review-rules');
+  if (fs.existsSync(rules)) composeEnv.REVIEW_RULES_HOST_DIR = rules;
+  else {
+    fs.mkdirSync(path.join(root, 'runtime', 'review-rules'), { recursive: true });
+    console.warn(`no review rules at ${rules}: every frame is held to the lifecycle's baseline`);
+  }
+}
 const compose = (args, opts = {}) => execFileSync('docker', ['compose', ...args], { cwd: root, encoding: 'utf8', env: composeEnv, ...opts });
 
 // --- 2. fixed ports -----------------------------------------------------------

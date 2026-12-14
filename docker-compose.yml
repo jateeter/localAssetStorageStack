@@ -126,9 +126,14 @@ services:
       TLS_CERT_FILE: /pki/self/chain.pem
       # Outbound calls (assets-css) verify against the install CA.
       NODE_EXTRA_CA_CERTS: /pki/ca.crt
+      # The domains' review rules, which this service enacts (owner 2026-12-14,
+      # localAssetStorageStack#8): RealityEngine_Machines domains/review-rules/,
+      # mounted by scripts/up.js.
+      REVIEW_RULES_DIR: /review-rules
     volumes:
       - lifecycle-data:/data
       - ./runtime:/registry:ro
+      - ${REVIEW_RULES_HOST_DIR:-./runtime/review-rules}:/review-rules:ro
       - ./runtime/pki/lifecycle:/pki/self:ro
       - ./runtime/pki/ca.crt:/pki/ca.crt:ro
     secrets: [lifecycle-account, starter-tokens]

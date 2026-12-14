@@ -5,6 +5,7 @@ import { IntegrityError, eventLog, podClient, receiptSigner } from './integrity.
 import { engineLink } from './engines.js';
 import { inboxClient } from './inbox.js';
 import { accessClient } from './access.js';
+import { loadReviewRules } from './review-rules.js';
 
 const fail = (message) => { console.error(message); process.exit(1); };
 
@@ -65,7 +66,13 @@ const klines = {
     .filter(([key]) => key.startsWith('sandbox/')).map(([, uuid]) => uuid)
 };
 
+// The domains' review rules (RealityEngine_Machines domains/review-rules/,
+// mounted by scripts/up.js). A file that cannot be enacted stops the service.
+let reviewRulesLoaded;
+try { reviewRulesLoaded = loadReviewRules(process.env.REVIEW_RULES_DIR || ''); } catch (e) { fail(e.message); }
+console.log(`review rules: ${[...reviewRulesLoaded.byDomain.keys()].join(', ') || 'none (every frame is held to the baseline)'}`);
 const server = createApp({
+  reviewRulesLoaded,
   tokens,
   klines,
   store: new Store(process.env.DATA_FILE || `${dataDir}/state.json`),
