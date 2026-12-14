@@ -24,16 +24,20 @@
 export const HEAD = Object.freeze({
   DRAFT: 'DRAFT', IN_REVIEW: 'IN_REVIEW', APPROVED: 'APPROVED', STALE: 'STALE', CLOSED: 'CLOSED', ABANDONED: 'ABANDONED'
 });
-// What an agent's frame capability may carry. Approve, record and publish are
-// never among them: those are resumptions, and agents never resume.
-export const AGENT_SCOPES = ['frame:read', 'frame:return', 'pod:read', 'pod:write'];
+// What an agent's frame capability may ever carry. Approve, record and publish
+// are never among them: those are resumptions, and agents never resume. A
+// domain's review rules (review-rules.js) can only narrow it.
+export const AGENT_SCOPES = AGENT_SCOPE_CEILING;
 const DEFAULT_SCOPES = ['frame:read', 'frame:return', 'pod:read'];
-// `starter`: a Perception Engine that started a K-line frame (RealityEngine_CI
-// CONTINUATIONS_APPROVAL_CHAIN "Frames started by a Perception Engine"). Only
-// the principal that started the frame resumes it: its instance's sole-use
-// key, or the shared key for a shared frame.
-const RESUMERS = ['engine', 'reviewer', 'author', 'starter'];
+// Who resumes a continuation: `engine`, `starter`, or a person's step that the
+// frame's review rules name (`reviewer`, `author`). `starter` is a Perception
+// Engine that started a K-line frame (RealityEngine_CI
+// CONTINUATIONS_APPROVAL_CHAIN "Frames started by a Perception Engine"); only
+// the principal that started the frame resumes it: its instance's sole-use key,
+// or the shared key for a shared frame.
 const OPEN = (status) => status === 'captured' || status === 'parked';
+
+import { AGENT_SCOPE_CEILING, BASELINE, NON_REVIEW_ROLES } from './review-rules.js';
 
 export class Raw {
   constructor(bytes, contentType, etag) { this.bytes = bytes; this.contentType = contentType; this.etag = etag; }
@@ -43,6 +47,8 @@ const isWebId = (s) => { try { const u = new URL(s); return u.protocol === 'http
 
 export function mountFrames(ctx) {
   const { route, need, allow, d, commit, receipt, asset, readPod, pod, capabilities, actor, engineCheck, now, id, applyPin } = ctx;
+  // The domain's review rules a frame was built under (review-rules.js).
+  const rules = ctx.rules || { bind: () => ({ domain: null, version: BASELINE.version, sha256: null }), of: () => BASELINE };
   d().frames ||= {};
   d().heads ||= {};
 
@@ -76,24 +82,33 @@ export function mountFrames(ctx) {
     return { engineId: next.engineId, templateId: next.templateId };
   }
   function checkResumer(f, resumableBy) {
-    need(resumableBy && RESUMERS.includes(resumableBy.role), 400, `resumableBy.role must be one of ${RESUMERS.join(', ')}`);
+    const R = rules.of(f);
+    const resumers = [...NON_REVIEW_ROLES, ...Object.keys(R.personSteps)];
+    need(resumableBy && resumers.includes(resumableBy.role), 400, `resumableBy.role must be one of ${resumers.join(', ')}`);
     const out = { role: resumableBy.role };
     if (resumableBy.role === 'starter') {
       // The starter that may resume: an instance UUID (a sole-use key) or 'shared'.
       need(typeof resumableBy.starter === 'string' && resumableBy.starter, 400, 'a starter continuation names its starter');
       out.starter = resumableBy.starter;
     } else if (resumableBy.role !== 'engine') {
-      // A person's step: the approver is never the preparer unless told otherwise
-      // explicitly, and an explicit identity must be a WebID.
-      const ex = resumableBy.excludeIdentity === undefined || resumableBy.excludeIdentity === 'preparer' ? f.preparer : resumableBy.excludeIdentity;
+      // A person's step, under the domain's review rules: whom it excludes by
+      // default, and whether a capture may waive excluding the preparer (by
+      // naming no one, or someone else). An explicit identity must be a WebID.
+      const step = R.personSteps[resumableBy.role];
+      const byDefault = step.excludeIdentity === 'preparer' ? f.preparer : null;
+      const ex = resumableBy.excludeIdentity === undefined ? byDefault
+        : resumableBy.excludeIdentity === 'preparer' ? f.preparer : resumableBy.excludeIdentity;
       need(ex === null || isWebId(ex), 400, 'excludeIdentity must be a WebID or "preparer"');
+      need(step.excludeIdentity !== 'preparer' || step.mayWaiveExclusion || ex === f.preparer, 400,
+        `the ${R.domain} review rules do not let a ${resumableBy.role} step waive excluding the preparer`);
       out.excludeIdentity = ex;
     }
     return out;
   }
-  function checkScopes(scopes) {
-    if (scopes === undefined) return [...DEFAULT_SCOPES];
-    need(Array.isArray(scopes) && scopes.every((s) => AGENT_SCOPES.includes(s)), 400, `scopes must be drawn from ${AGENT_SCOPES.join(', ')}`);
+  function checkScopes(f, scopes) {
+    const allowed = rules.of(f).agentScopes;
+    if (scopes === undefined) return DEFAULT_SCOPES.filter((s) => allowed.includes(s));
+    need(Array.isArray(scopes) && scopes.every((s) => allowed.includes(s)), 400, `scopes must be drawn from ${allowed.join(', ')}`);
     return [...new Set(scopes)];
   }
 
@@ -154,6 +169,9 @@ export function mountFrames(ctx) {
     need(isWebId(body.preparer), 400, 'preparer must be a WebID');
     const kase = body.case || {};
     need(typeof kase.delimiter === 'string' && kase.delimiter, 400, 'case.delimiter required');
+    need(kase.domain == null || (typeof kase.domain === 'string' && kase.domain), 400, 'case.domain must be a domain name');
+    const bound = rules.bind(kase);
+    need(!bound.error, 400, bound.error);
     const keyed = ['entity', 'period', 'assetType'].filter((k) => kase[k] !== undefined);
     need(keyed.length === 0 || keyed.length === 3, 400, 'case keys come together: entity, period and assetType');
     const headKey = keyed.length ? `${kase.entity}|${kase.period}|${kase.assetType}` : null;
@@ -175,7 +193,9 @@ export function mountFrames(ctx) {
       return { assetId: a.id, revision: a.current?.revision ?? null };
     });
     const f = {
-      frameId: id('frame'), case: { delimiter: kase.delimiter, entity: kase.entity ?? null, period: kase.period ?? null, assetType: kase.assetType ?? null },
+      frameId: id('frame'), case: { delimiter: kase.delimiter, domain: bound.domain, entity: kase.entity ?? null, period: kase.period ?? null, assetType: kase.assetType ?? null },
+      // The domain's review rules this frame is held to, pinned by SHA-256.
+      rules: { domain: bound.domain, version: bound.version, sha256: bound.sha256 },
       headKey, preparer: body.preparer, documents, upstreamRefs, action: body.action ?? null, arguments: body.arguments ?? null,
       return: null, continuations: [], current: null, status: 'open', headStatus: null, pointer: null, createdAt: now(),
       // What the frame's lanes report (lanes.js): set as the observations happen.
@@ -183,7 +203,7 @@ export function mountFrames(ctx) {
       ...extra
     };
     const first = body.first || {};
-    const spec = { next: checkNext(first.next), resumableBy: checkResumer(f, first.resumableBy || { role: 'engine' }), scopes: checkScopes(first.scopes), onStale: 'k0' };
+    const spec = { next: checkNext(first.next), resumableBy: checkResumer(f, first.resumableBy || { role: 'engine' }), scopes: checkScopes(f, first.scopes), onStale: 'k0' };
     record(f, spec, 1, 'captured');
     setHead(f, HEAD.DRAFT);
     // D10: the assetID's pod document holds a pointer to the frame, beside the
@@ -196,7 +216,7 @@ export function mountFrames(ctx) {
     } catch (e) { f.pointer = { url: pointerUrl, error: e.message }; }
     d().frames[f.frameId] = f;
     const by = actor(principal);
-    const r = receipt('frame-built', { frameId: f.frameId, headKey, preparer: f.preparer, documents: pins(f), continuationId: 'k0', generation: 1, by });
+    const r = receipt('frame-built', { frameId: f.frameId, headKey, preparer: f.preparer, documents: pins(f), rules: f.rules, continuationId: 'k0', generation: 1, by });
     commit({ type: 'frame.built', assetId: f.frameId, frameId: f.frameId, headKey, documents: pins(f), by, receiptId: r.id });
     return [201, f];
   }
@@ -255,7 +275,7 @@ export function mountFrames(ctx) {
     }
     const onStale = body.onStale ?? 'k0';
     cont(f, onStale);
-    const spec = { next: checkNext(body.next), resumableBy: checkResumer(f, body.resumableBy || { role: 'engine' }), scopes: checkScopes(body.scopes), onStale };
+    const spec = { next: checkNext(body.next), resumableBy: checkResumer(f, body.resumableBy || { role: 'engine' }), scopes: checkScopes(f, body.scopes), onStale };
     const k = record(f, spec, maxGeneration(f) + 1, body.park ? 'parked' : 'captured');
     if (body.park && spec.resumableBy.role !== 'engine') setHead(f, HEAD.IN_REVIEW);
     const r = receipt(body.park ? 'continuation-parked' : 'continuation-captured', { frameId: f.frameId, after: c.continuationId, continuationId: k.continuationId, generation: k.generation, next: k.next, resumableBy: k.resumableBy, pinned: k.pinned, by });
@@ -290,7 +310,9 @@ export function mountFrames(ctx) {
     if (!(await pinnedHolds(c))) return [200, escape(f, c, 'pod changed since pin', by)];
     // A person's step is a decision.
     if (role !== 'engine' && role !== 'starter') {
-      need(['approve', 'rework'].includes(body.decision), 400, 'decision must be approve or rework');
+      const step = rules.of(f).personSteps[role];
+      need(step, 409, `the frame's review rules have no ${role} step`);
+      need(step.decisions.includes(body.decision), 400, `decision must be ${step.decisions.join(' or ')}`);
       const primary = f.documents[0];
       const x = { id: id('disp'), assetId: primary.assetId, frameId: f.frameId, revision: c.pinned.revision, sha256: c.pinned.sha256,
         reviewer: principal.webId, decision: body.decision, findingIds: Array.isArray(body.findingIds) ? body.findingIds : [], createdAt: now() };

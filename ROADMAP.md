@@ -335,7 +335,11 @@ ways:
   - the asset and its pinned, read-back revisions;
   - the append-only history and the receipts;
   - the asset pointer every agent uses (D5);
-  - the rules every workflow must obey (approval, staleness, scopes).
+  - the rules every workflow must obey (approval, staleness, scopes). A
+    domain's review rules (who takes a person's step, with which decision,
+    what an agent may be given) **live with the domain** in
+    RealityEngine_Machines `domains/review-rules/` and are **enacted here**
+    (owner, 2026-12-14): bound to a frame by its case and pinned by SHA-256.
 
   Its state changes (an asset entering its workflow, the workflow
   terminating) reach the engines as input: the service is a Source to the PE,

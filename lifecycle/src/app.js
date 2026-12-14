@@ -10,6 +10,8 @@ import { workflowMetrics } from './metrics.js';
 import { mountInbox } from './inbox.js';
 import { mountEgress } from './egress.js';
 import { reviewAccess } from './access.js';
+import { reviewRules as enactReviewRules } from './review-rules.js';
+import { mountLibrary, sigalgsOf } from './library.js';
 import { IntegrityError, eventLog, receiptSigner, verifyReceipt } from './integrity.js';
 import { AuthError, capabilityIssuer, isCapability, roleList, serviceTokens, solidOidcVerifier } from './identity.js';
 
@@ -25,7 +27,9 @@ export const TLS_PROFILE = {
   ciphers: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256',
   ecdhCurve: 'X25519MLKEM768:X25519:secp384r1'
 };
-export const tlsServerOptions = ({ key, cert }) => ({ ...TLS_PROFILE, key, cert });
+// The signature schemes come from this service's asset library
+// (library/transport-profile/signature-algorithms.json; owner, 2026-12-14).
+export const tlsServerOptions = ({ key, cert }) => ({ ...TLS_PROFILE, sigalgs: sigalgsOf(), key, cert });
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -112,7 +116,11 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // starter key by instance UUID, each instance's pod and its WebID, the
   // preparer WebID when an instance's pod names none, and the sandbox-lane
   // instance UUIDs, which start nothing.
-  klines = {} }) {
+  klines = {},
+  // The domains' review rules (review-rules.loadReviewRules; owner 2026-12-14,
+  // localAssetStorageStack#8): loaded from REVIEW_RULES_DIR. Unset, every frame
+  // is held to the baseline.
+  reviewRulesLoaded = { byDomain: new Map(), byDelimiter: new Map() } }) {
   engineCheck ||= link.configured ? (e, t) => link.carries(e, t) : async () => 'unchecked';
   const d = () => store.d;
   const receipt = (type, body) => {
@@ -159,6 +167,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   const roles = roleList({ file: rolesFile, overrides: d().roles });
   const holders = (role) => Object.entries(roles.all()).filter(([, rs]) => rs.includes(role)).map(([w]) => w);
   const reviews = access ? reviewAccess({ d, commit: (e) => commit(e), holders, serviceWebId }, access) : null;
+  const rules = enactReviewRules({ d, loaded: reviewRulesLoaded });
 
   // Resolves the caller to one principal: { kind: 'service', roles: [role] },
   // { kind: 'person', webId, roles } or { kind: 'agent', capability }.
@@ -271,7 +280,9 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   route('POST', '/assets/:id/dispositions', ({ params, body, principal }) => {
     allow(principal, 'reviewer');
     const a = asset(params.id);
-    need(['accept', 'reject', 'rework', 'approve'].includes(body.decision), 400, 'invalid decision');
+    const held = rules.forAsset(a.id);
+    need(!held.error, 409, held.error);
+    need(held.rules.dispositions.decisions.includes(body.decision), 400, 'invalid decision');
     need(body.revision === a.current.revision, 409, 'disposition targets a stale revision');
     const reviewer = self(principal, body.reviewer, 'reviewer');
     const prior = Object.values(d().dispositions).find((x) => x.assetId === a.id && x.revision === a.current.revision && x.reviewer === reviewer);
@@ -287,7 +298,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   const lanes = mountLanes({ route, need, allow, d, commit: (e) => commit(e), receipt, actor, now, link, readPod, log });
   let klineApi = null;
   onRepin = mountFrames({
-    route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes,
+    route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes, rules,
     verifyTemplate: (t) => (klineApi ? klineApi.verifyTemplate(t) : false),
     beforePin: (a) => (inboxes ? inboxes.link(a) : undefined),
     pod: { create: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.create(...a); },
@@ -302,6 +313,9 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     applyPinOnly: (a, pinned, opts) => { applyPin(a, pinned); onRepin(a.id, 'kline-observation', opts); }
   });
 
+  // The domains' review rules this service enacts, and its asset library.
+  route('GET', '/review-rules', ({ principal }) => { need(principal.kind !== 'agent', 403, 'forbidden'); return [200, rules.list()]; });
+  mountLibrary({ route, need });
   route('GET', '/roles', ({ principal }) => { allow(principal, 'admin'); return [200, roles.all()]; });
   route('PUT', '/roles', ({ body, principal }) => {
     allow(principal, 'admin');

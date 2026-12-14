@@ -5,3 +5,4 @@ node_modules/
 /.secrets/
 /runtime/roles.json
 .DS_Store
+/runtime/review-rules/
