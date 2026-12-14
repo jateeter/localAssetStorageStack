@@ -44,6 +44,25 @@ export class Raw {
 }
 
 const isWebId = (s) => { try { const u = new URL(s); return u.protocol === 'https:' && !!u.hash; } catch { return false; } };
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export function normalizeFactValue(v) {
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1) return v;
+  return null;
+}
+function parseFacts(obj, need, allowEmpty = false) {
+  need(isPlainObject(obj), 400, 'facts must be a JSON object');
+  const entries = Object.entries(obj);
+  need(allowEmpty || entries.length > 0, 400, 'facts must not be empty');
+  const out = {};
+  for (const [k, v] of entries) {
+    need(typeof k === 'string' && k.length > 0, 400, 'fact keys must be non-empty strings');
+    const n = normalizeFactValue(v);
+    need(n !== null, 400, `fact ${k} must be a boolean or finite number in [0, 1]`);
+    out[k] = n;
+  }
+  return out;
+}
 
 export function mountFrames(ctx) {
   const { route, need, allow, d, commit, receipt, asset, readPod, pod, capabilities, actor, engineCheck, now, id, applyPin } = ctx;
@@ -192,12 +211,13 @@ export function mountFrames(ctx) {
       const a = asset(ref);
       return { assetId: a.id, revision: a.current?.revision ?? null };
     });
+    const initialFacts = body.facts === undefined ? {} : parseFacts(body.facts, need, true);
     const f = {
       frameId: id('frame'), case: { delimiter: kase.delimiter, domain: bound.domain, entity: kase.entity ?? null, period: kase.period ?? null, assetType: kase.assetType ?? null },
       // The domain's review rules this frame is held to, pinned by SHA-256.
       rules: { domain: bound.domain, version: bound.version, sha256: bound.sha256 },
       headKey, preparer: body.preparer, documents, upstreamRefs, action: body.action ?? null, arguments: body.arguments ?? null,
-      return: null, continuations: [], current: null, status: 'open', headStatus: null, pointer: null, createdAt: now(),
+      return: null, facts: initialFacts, continuations: [], current: null, status: 'open', headStatus: null, pointer: null, createdAt: now(),
       // What the frame's lanes report (lanes.js): set as the observations happen.
       observed: { pinned: false, approved: false, rework: false },
       ...extra
@@ -242,6 +262,28 @@ export function mountFrames(ctx) {
     return [200, ctx.log.read((e) => e.frameId === params.id)];
   });
   route('GET', '/heads', ({ principal }) => { need(principal.kind !== 'agent', 403, 'forbidden'); return [200, d().heads]; });
+
+  route('GET', '/frames/:id/facts', ({ params, principal }) => {
+    agentFrame(principal, params.id, 'frame:read');
+    const f = frame(params.id);
+    return [200, { frameId: f.frameId, facts: f.facts || {} }];
+  });
+  // Frame-scoped non-lane facts (ai-governance-regime GOV-R19, threat-dynamics TD-R07):
+  // written by the engine or registrar (never an agent, T15) and projected onto
+  // the clone's mapped non-lane input cells by lanes.js.
+  route('PUT', '/frames/:id/facts', ({ params, body, principal }) => {
+    need(principal.kind !== 'agent', 403, 'an agent never writes frame facts');
+    allow(principal, 'engine', 'registrar');
+    const f = frame(params.id);
+    open(f);
+    const updates = parseFacts(body.facts, need, false);
+    f.facts = { ...(f.facts || {}), ...updates };
+    const keys = Object.keys(updates).sort();
+    const factsHash = ctx.sha256(JSON.stringify(f.facts));
+    const r = receipt('frame-facts', { frameId: f.frameId, keys, factsHash, by: actor(principal) });
+    commit({ type: 'frame.facts', assetId: f.frameId, frameId: f.frameId, keys, factsHash, by: actor(principal), receiptId: r.id });
+    return [200, { frameId: f.frameId, facts: f.facts, receipt: r.id }];
+  });
 
   // ── the step's return ───────────────────────────────────────────────────────
   route('PUT', '/frames/:id/return', ({ params, body, principal }) => {
