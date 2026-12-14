@@ -145,7 +145,7 @@ Routes:
 - `POST /assets` / `GET /assets[/:id]` – register a CSS POD document; pins revision, hash, case, dependencies, authority (`podUrl` must be on `CSS_ORIGIN`)
 - `POST /assets/:id/revisions` – pin new revision (existing machines become stale)
 - `POST|GET /assets/:id/annotations` (reviewer) – dokieli annotations as revision-specific findings, authored by the caller's WebID
-- `POST /assets/:id/dispositions` (reviewer) – decisions by the caller's WebID, one per reviewer per revision
+- `POST /assets/:id/dispositions` (reviewer) – decisions by the caller's WebID, one per reviewer per revision. An `approve` is validated (owner, 2026-12-14): it comes from a person signed in with Solid-OIDC who holds the reviewer role, and where the domain's review rules set `dispositions.approverExcludes: preparer` (IFRS) never from the preparer of a frame that holds the asset; with no preparer on record it is refused (409). A validated approval carries a signed `approval-validated` receipt naming the approver, the excluded preparers and the rules.
 - `GET|PUT /roles` (admin) – the role list; `PUT` takes `{ webId, roles }` and persists over `runtime/roles.json`
 - `GET /whoami` – the caller as this service sees them
 - `POST /frames` (engine, registrar) – build a frame and its first continuation `k0`; `GET /frames/:id`, `GET /frames/:id/history`, `GET /heads`

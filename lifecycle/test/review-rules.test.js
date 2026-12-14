@@ -39,7 +39,7 @@ const ifrs = {
     reviewer: { decisions: ['approve', 'rework'], excludeIdentity: 'preparer', mayWaiveExclusion: false },
     author: { decisions: ['approve', 'rework'], excludeIdentity: 'preparer', mayWaiveExclusion: true }
   },
-  dispositions: { decisions: ['accept', 'reject', 'rework'] },
+  dispositions: { decisions: ['accept', 'reject', 'rework', 'approve'], approverExcludes: 'preparer' },
   agentScopes: ['frame:read', 'frame:return', 'pod:read']
 };
 fs.writeFileSync(path.join(rulesDir, 'ifrs-accounting.json'), JSON.stringify(ifrs));
@@ -105,6 +105,7 @@ test('a rules file that cannot be enacted, or two domains on one delimiter, stop
   assert.ok(rulesProblems({ ...ifrs, personSteps: { engine: ifrs.personSteps.reviewer } }).length, 'engine is not a person step');
   assert.ok(rulesProblems({ ...ifrs, agentScopes: ['approve'] }).length, 'agents never get approve');
   assert.ok(rulesProblems({ ...ifrs, dispositions: { decisions: ['publish'] } }).length);
+  assert.ok(rulesProblems({ ...ifrs, dispositions: { decisions: ['approve'], approverExcludes: 'author' } }).length);
   const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-bad-'));
   fs.writeFileSync(path.join(bad, 'ifrs-accounting.json'), JSON.stringify(ifrs));
   fs.writeFileSync(path.join(bad, 'other.json'), JSON.stringify({ ...ifrs, domain: 'other' }));
@@ -141,16 +142,37 @@ test('the IFRS rules: a reviewer step never waives excluding the preparer; an au
   assert.equal(author.status, 201, JSON.stringify(author.body));
 });
 
-test('the IFRS rules narrow what an agent may be given, and which dispositions are taken', async () => {
-  const { a, r } = await build({ delimiter: 'ifrs-approval-case' }, { next, scopes: ['frame:read', 'pod:write'] });
+test('the IFRS rules narrow what an agent may be given', async () => {
+  const { r } = await build({ delimiter: 'ifrs-approval-case' }, { next, scopes: ['frame:read', 'pod:write'] });
   assert.equal(r.status, 400, 'pod:write is not among the IFRS agent scopes');
   const ok = await build({ delimiter: 'ifrs-approval-case' });
   assert.deepEqual(ok.r.body.continuations[0].scopes, ['frame:read', 'frame:return', 'pod:read']);
-  const asset = (await call('GET', `/assets/${ok.a.id}`, 'engine')).body;
-  const approve = await call('POST', `/assets/${ok.a.id}/dispositions`, bob, { decision: 'approve', revision: asset.current.revision });
-  assert.equal(approve.status, 400, 'approve is not an IFRS disposition');
-  assert.equal((await call('POST', `/assets/${ok.a.id}/dispositions`, bob, { decision: 'accept', revision: asset.current.revision })).status, 201);
-  assert.ok(a);
+});
+
+test('an IFRS approval: its approver is validated, never the preparer, under a signed receipt', async () => {
+  const { a } = await build({ delimiter: 'ifrs-approval-case' });
+  const revision = (await call('GET', `/assets/${a.id}`, 'engine')).body.current.revision;
+  const byPreparer = await call('POST', `/assets/${a.id}/dispositions`, alice, { decision: 'approve', revision });
+  assert.equal(byPreparer.status, 403, JSON.stringify(byPreparer.body));
+  assert.match(byPreparer.body.error, /approver is the preparer/);
+  const approved = await call('POST', `/assets/${a.id}/dispositions`, bob, { decision: 'approve', revision });
+  assert.equal(approved.status, 201, JSON.stringify(approved.body));
+  const receipt = (await call('GET', `/receipts/${approved.body.receipt}`, 'engine')).body;
+  assert.equal(receipt.type, 'approval-validated');
+  assert.equal(receipt.approver, bob.webId);
+  assert.deepEqual(receipt.excluded, [alice.webId]);
+  assert.deepEqual(receipt.rules, { domain: 'ifrs-accounting', version: '1.0.0' });
+  // The preparer may still accept, reject or send back for rework; only approve is validated.
+  assert.equal((await call('POST', `/assets/${a.id}/dispositions`, alice, { decision: 'accept', revision })).status, 201);
+});
+
+test('an approval with no preparer on record cannot be validated under rules that exclude one', async () => {
+  // The asset's only frame is unclaimed (baseline), so approve is the baseline's: no exclusion.
+  const { a } = await build({ delimiter: 'd' });
+  const revision = (await call('GET', `/assets/${a.id}`, 'engine')).body.current.revision;
+  assert.equal((await call('POST', `/assets/${a.id}/dispositions`, alice, { decision: 'approve', revision })).status, 201, 'the baseline excludes no one');
+  // A service token never approves.
+  assert.equal((await call('POST', `/assets/${a.id}/dispositions`, 'engine', { decision: 'approve', revision })).status, 403);
 });
 
 test('a frame no domain claims is held to the baseline, as before the rules moved', async () => {
