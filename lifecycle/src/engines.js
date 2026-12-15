@@ -17,12 +17,15 @@
 import fs from 'node:fs';
 import https from 'node:https';
 import { TLS_PROFILE } from './app.js';
+import { sigalgsOf } from './library.js';
 
-function requestJson(method, url, tls, body, timeoutMs = 5000) {
+// The signature schemes come from this service's asset library, as the listener's do
+// (owner, 2026-12-14; RealityEngine_CI#1059).
+export function requestJson(method, url, tls, body, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     const req = https.request(url, {
-      method, ...TLS_PROFILE, ...tls, timeout: timeoutMs,
+      method, ...TLS_PROFILE, sigalgs: sigalgsOf(), ...tls, timeout: timeoutMs,
       headers: { accept: 'application/json', ...(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}) }
     }, (res) => {
       const chunks = [];
