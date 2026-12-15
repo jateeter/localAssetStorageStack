@@ -91,6 +91,17 @@ export function loadReviewRules(dir) {
   return { byDomain, byDelimiter };
 }
 
+// What a refused decision was judged under. A frame keeps the rules it was
+// built under, pinned by SHA-256: a newer version of its domain's rules
+// reaches only frames built after it, so a frame takes one by being rebuilt
+// (owner, 2026-12-14; localAssetStorageStack#54). The refusal says so rather
+// than leaving the caller to find the pinned version.
+export function judgedUnder(r, builtUnder) {
+  if (!r || r.domain == null) return 'under the baseline review rules';
+  return `under the ${r.domain} review rules ${r.version} ${builtUnder} built under ` +
+    '(a frame keeps its rules: rebuild it to take a newer version)';
+}
+
 // The enactment, over the service state `d` (its `reviewRules` holds every
 // pinned version by SHA-256).
 export function reviewRules({ d, loaded }) {

@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { createApp, tlsServerOptions } from '../src/app.js';
 import { capabilityIssuer, solidOidcVerifier } from '../src/identity.js';
 import { eventLog, receiptSigner } from '../src/integrity.js';
-import { BASELINE, loadReviewRules, rulesProblems } from '../src/review-rules.js';
+import { BASELINE, judgedUnder, loadReviewRules, rulesProblems } from '../src/review-rules.js';
 import { loadLibrary } from '../src/library.js';
 import { fakeIssuer } from './support/issuer.js';
 import { fakePod } from './support/pod.js';
@@ -173,6 +173,25 @@ test('an approval with no preparer on record cannot be validated under rules tha
   assert.equal((await call('POST', `/assets/${a.id}/dispositions`, alice, { decision: 'approve', revision })).status, 201, 'the baseline excludes no one');
   // A service token never approves.
   assert.equal((await call('POST', `/assets/${a.id}/dispositions`, 'engine', { decision: 'approve', revision })).status, 403);
+});
+
+test('a refused decision names the rules the frame was built under, and says to rebuild for newer ones', async () => {
+  // lass#54: a frame keeps the rules it was built under; a newer version reaches
+  // only frames built after it.
+  assert.equal(judgedUnder(BASELINE, 'the frame was'), 'under the baseline review rules');
+  assert.match(judgedUnder(ifrs, 'the frame was'), /ifrs-accounting review rules 1\.0\.0 the frame was built under .*rebuild it to take a newer version/);
+  const { a } = await build({ delimiter: 'ifrs-approval-case' });
+  const revision = (await call('GET', `/assets/${a.id}`, 'engine')).body.current.revision;
+  const refused = await call('POST', `/assets/${a.id}/dispositions`, bob, { decision: 'publish', revision });
+  assert.equal(refused.status, 400, JSON.stringify(refused.body));
+  assert.match(refused.body.error, /^invalid decision: publish is not one of accept, reject, rework, approve under the ifrs-accounting review rules 1\.0\.0 the frames holding this asset were built under/);
+  assert.match(refused.body.error, /rebuild it to take a newer version/);
+  // Unclaimed: the baseline, and no rebuild advice, since no domain's rules apply.
+  const plain = await build({ delimiter: 'd' });
+  const rev2 = (await call('GET', `/assets/${plain.a.id}`, 'engine')).body.current.revision;
+  const baseline = await call('POST', `/assets/${plain.a.id}/dispositions`, bob, { decision: 'publish', revision: rev2 });
+  assert.equal(baseline.status, 400);
+  assert.match(baseline.body.error, /under the baseline review rules$/);
 });
 
 test('a frame no domain claims is held to the baseline, as before the rules moved', async () => {

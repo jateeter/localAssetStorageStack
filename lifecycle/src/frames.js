@@ -37,7 +37,7 @@ const DEFAULT_SCOPES = ['frame:read', 'frame:return', 'pod:read'];
 // or the shared key for a shared frame.
 const OPEN = (status) => status === 'captured' || status === 'parked';
 
-import { AGENT_SCOPE_CEILING, BASELINE, NON_REVIEW_ROLES } from './review-rules.js';
+import { AGENT_SCOPE_CEILING, BASELINE, NON_REVIEW_ROLES, judgedUnder } from './review-rules.js';
 
 export class Raw {
   constructor(bytes, contentType, etag) { this.bytes = bytes; this.contentType = contentType; this.etag = etag; }
@@ -354,7 +354,8 @@ export function mountFrames(ctx) {
     if (role !== 'engine' && role !== 'starter') {
       const step = rules.of(f).personSteps[role];
       need(step, 409, `the frame's review rules have no ${role} step`);
-      need(step.decisions.includes(body.decision), 400, `decision must be ${step.decisions.join(' or ')}`);
+      need(step.decisions.includes(body.decision), 400,
+        `decision must be ${step.decisions.join(' or ')} ${judgedUnder(rules.of(f), 'the frame was')}`);
       const primary = f.documents[0];
       const x = { id: id('disp'), assetId: primary.assetId, frameId: f.frameId, revision: c.pinned.revision, sha256: c.pinned.sha256,
         reviewer: principal.webId, decision: body.decision, findingIds: Array.isArray(body.findingIds) ? body.findingIds : [], createdAt: now() };
