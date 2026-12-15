@@ -199,4 +199,4 @@ Both run against a stack this repo started (`node scripts/up.js`, or RealityEngi
   The three engines' outcomes must be identical (RealityEngine_CI#715). RealityEngine_CI's regression `asset-workflow` stage runs both.
 
 ## Test
-`cd lifecycle && npm test` and `node --test scripts/*.test.js` (CI also validates compose and smoke-tests the container).
+`cd lifecycle && npm ci && npm test` and `node --test scripts/*.test.js` (CI also validates compose and smoke-tests the container).

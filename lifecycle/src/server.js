@@ -6,6 +6,11 @@ import { engineLink } from './engines.js';
 import { inboxClient } from './inbox.js';
 import { accessClient } from './access.js';
 import { loadReviewRules } from './review-rules.js';
+import { installProfileDispatcher } from './client-tls.js';
+
+// Every fetch and WebSocket this process opens offers the transport profile and
+// the library signature list (lass#58), before any of them is made.
+installProfileDispatcher();
 
 const fail = (message) => { console.error(message); process.exit(1); };
 
