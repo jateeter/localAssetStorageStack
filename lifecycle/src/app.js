@@ -10,7 +10,7 @@ import { workflowMetrics } from './metrics.js';
 import { mountInbox } from './inbox.js';
 import { mountEgress } from './egress.js';
 import { reviewAccess } from './access.js';
-import { reviewRules as enactReviewRules } from './review-rules.js';
+import { judgedUnder, reviewRules as enactReviewRules } from './review-rules.js';
 import { mountLibrary, sigalgsOf } from './library.js';
 import { IntegrityError, eventLog, receiptSigner, verifyReceipt } from './integrity.js';
 import { AuthError, capabilityIssuer, isCapability, roleList, serviceTokens, solidOidcVerifier } from './identity.js';
@@ -282,7 +282,9 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     const a = asset(params.id);
     const held = rules.forAsset(a.id);
     need(!held.error, 409, held.error);
-    need(held.rules.dispositions.decisions.includes(body.decision), 400, 'invalid decision');
+    need(held.rules.dispositions.decisions.includes(body.decision), 400,
+      `invalid decision: ${body.decision} is not one of ${held.rules.dispositions.decisions.join(', ')} ` +
+      judgedUnder(held.rules, 'the frames holding this asset were'));
     need(body.revision === a.current.revision, 409, 'disposition targets a stale revision');
     const reviewer = self(principal, body.reviewer, 'reviewer');
     const prior = Object.values(d().dispositions).find((x) => x.assetId === a.id && x.revision === a.current.revision && x.reviewer === reviewer);
