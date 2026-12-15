@@ -74,6 +74,7 @@ Secrets live in the secrets home, `$RE_SECRETS_DIR/localAssetStorageStack/` (def
 - `scripts/accounts.js`: the seeded accounts, the CSS seed and the role list (tests: `scripts/accounts.test.js`).
 - `lifecycle/test/`: `node --test`.
 - `css/config.json`: CSS configuration (file storage, HTTPS server factory).
+- `css/openssl-profile.cnf`: the library's signature list for `assets-css`, read through `OPENSSL_CONF`. CSS has no TLS setting for it, so OpenSSL applies it to every context Node makes (RealityEngine_CI#1062). RealityEngine_CI `scripts/check-transport-signatures.py` holds it to the library entry.
 - `ROADMAP.md`: the plan that answers the gaps review
   (`docs/localAssetStorageStack Gaps.pdf`), milestones A0–A9 and decisions
   D1–D6. Read it before changing the lifecycle model, identity, storage or
