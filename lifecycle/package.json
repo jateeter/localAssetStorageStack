@@ -7,5 +7,10 @@
     "start": "node src/server.js",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=26.15.0 <26.16.0" }
+  "engines": {
+    "node": ">=26.15.0 <26.16.0"
+  },
+  "dependencies": {
+    "undici": "8.14.1"
+  }
 }
