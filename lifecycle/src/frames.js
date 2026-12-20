@@ -38,6 +38,7 @@ const DEFAULT_SCOPES = ['frame:read', 'frame:return', 'pod:read'];
 const OPEN = (status) => status === 'captured' || status === 'parked';
 
 import { AGENT_SCOPE_CEILING, BASELINE, NON_REVIEW_ROLES, judgedUnder } from './review-rules.js';
+import { evaluateFrameEntryPolicy } from './frame-policy.js';
 
 export class Raw {
   constructor(bytes, contentType, etag) { this.bytes = bytes; this.contentType = contentType; this.etag = etag; }
@@ -212,10 +213,48 @@ export function mountFrames(ctx) {
       return { assetId: a.id, revision: a.current?.revision ?? null };
     });
     const initialFacts = body.facts === undefined ? {} : parseFacts(body.facts, need, true);
+    // Deterministic ACS frame-establishment policy gate (localAssetStorageStack#40,
+    // RealityEngine_CI#928, RealityEngine_Manager#384): pins bundleVersion,
+    // policyDigest (SHA-256 of lifecycle/policy/acs_frame_gate.rego), and klineRef.
+    const policyDecision = evaluateFrameEntryPolicy({
+      entryVote: body.entryVote ?? null,
+      first: body.first ?? null,
+      klineRef: extra.klineId ?? body.klineRef ?? null,
+    });
+    if (!policyDecision.allow) {
+      const by = actor(principal);
+      const denied = receipt('frame-policy-denied', {
+        headKey,
+        preparer: body.preparer,
+        disposition: policyDecision.disposition,
+        reasonCodes: policyDecision.reasonCodes,
+        policyReferences: policyDecision.policyReferences,
+        by,
+      });
+      commit({
+        type: 'frame.policy_denied',
+        assetId: headKey || 'frame-entry',
+        headKey,
+        disposition: policyDecision.disposition,
+        reasonCodes: policyDecision.reasonCodes,
+        policyReferences: policyDecision.policyReferences,
+        by,
+        receiptId: denied.id,
+      });
+      return [403, {
+        error: 'frame entry denied by ACS policy',
+        disposition: policyDecision.disposition,
+        reasonCodes: policyDecision.reasonCodes,
+        policyReferences: policyDecision.policyReferences,
+        receipt: denied.id,
+      }];
+    }
     const f = {
       frameId: id('frame'), case: { delimiter: kase.delimiter, domain: bound.domain, entity: kase.entity ?? null, period: kase.period ?? null, assetType: kase.assetType ?? null },
       // The domain's review rules this frame is held to, pinned by SHA-256.
       rules: { domain: bound.domain, version: bound.version, sha256: bound.sha256 },
+      policyReferences: policyDecision.policyReferences,
+      policyDisposition: policyDecision.disposition,
       headKey, preparer: body.preparer, documents, upstreamRefs, action: body.action ?? null, arguments: body.arguments ?? null,
       return: null, facts: initialFacts, continuations: [], current: null, status: 'open', headStatus: null, pointer: null, createdAt: now(),
       // What the frame's lanes report (lanes.js): set as the observations happen.
@@ -236,8 +275,8 @@ export function mountFrames(ctx) {
     } catch (e) { f.pointer = { url: pointerUrl, error: e.message }; }
     d().frames[f.frameId] = f;
     const by = actor(principal);
-    const r = receipt('frame-built', { frameId: f.frameId, headKey, preparer: f.preparer, documents: pins(f), rules: f.rules, continuationId: 'k0', generation: 1, by });
-    commit({ type: 'frame.built', assetId: f.frameId, frameId: f.frameId, headKey, documents: pins(f), by, receiptId: r.id });
+    const r = receipt('frame-built', { frameId: f.frameId, headKey, preparer: f.preparer, documents: pins(f), rules: f.rules, policyReferences: f.policyReferences, policyDisposition: f.policyDisposition, continuationId: 'k0', generation: 1, by });
+    commit({ type: 'frame.built', assetId: f.frameId, frameId: f.frameId, headKey, documents: pins(f), policyReferences: f.policyReferences, policyDisposition: f.policyDisposition, by, receiptId: r.id });
     return [201, f];
   }
 

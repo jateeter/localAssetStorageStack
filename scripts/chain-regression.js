@@ -1,10 +1,11 @@
-// The IFRS approval chain on every voting engine, compared 3-of-3 (ROADMAP
-// phase 11; RealityEngine_CI#715). It needs a universe with this stack and
-// Manager's instantiation component running (RealityEngine_CI
-// `startUniverse.sh --assets`), and drives only what a person or registrar
-// would; Manager runs every step.
+// The IFRS approval chain on every voting engine, compared N-of-N (ROADMAP
+// phase 11; RealityEngine_CI#715; QUORUM_CONTRACT.md v2.0). It needs a
+// universe with this stack and Manager's instantiation component running
+// (RealityEngine_CI `startUniverse.sh --assets`), and drives only what a person
+// or registrar would; Manager runs every step.
 //
-// On each voting engine (cpp, lsp, scala from the instance registry):
+// On each voting engine (cpp, lsp, scala, and rust/go when voting in the
+// instance registry):
 // - prepare on IFRS_Sec01_GeneralPurposeFS_Verifier parks the successor
 //   IFRS_Sec03_Compliance_Assertion_Arbiter for review, holding no block;
 // - approver ≠ preparer: a frame the reviewer prepared cannot be approved by
@@ -21,6 +22,7 @@
 //
 //   node --dns-result-order=ipv4first scripts/chain-regression.js [report.json]
 import { checks, config, lifecycle, person, request, until } from './lib/universe.js';
+import { compareOutcomes, selectVoters } from './lib/chain-voters.js';
 
 const cfg = config();
 const lc = lifecycle(cfg);
@@ -28,13 +30,12 @@ const t = checks('asset-workflow-chain');
 const tls = cfg.harness;
 const T1 = 'machine-ifrs-sec01-generalpurposefs-verifier';
 const T2 = 'machine-ifrs-sec03-compliance-assertion-arbiter';
-const VOTERS = ['cpp', 'lsp', 'scala'];
 const run = Date.now().toString(36);
 
 const registry = (await request('GET', cfg.registryUrl, { tls })).body;
-const engines = VOTERS.map((rt) => (registry.instances || []).find((i) => i.runtime === rt && (i.status ?? 'running') === 'running' && i.role !== 'follower'));
-if (engines.some((e) => !e)) {
-  console.log(`SKIP  3-of-3 needs cpp, lsp and scala; the instance registry lists ${(registry.instances || []).map((i) => i.id).join(', ')}`);
+const { engines, missingCore } = selectVoters(registry);
+if (missingCore.length > 0) {
+  console.log(`SKIP  quorum needs at least cpp, lsp and scala (missing: ${missingCore.join(', ')}); the instance registry lists ${(registry.instances || []).map((i) => i.id).join(', ')}`);
   process.exit(t.report(process.argv[2], { status: 'skipped' }) ? 1 : 0);
 }
 const people = Object.keys(cfg.accounts).filter((p) => p !== 'lifecycle');
@@ -187,7 +188,6 @@ for (const e of engines) {
 } finally {
   await abandonOpen();
 }
-const forms = Object.values(outcomes).map((o) => JSON.stringify(o));
-t.check('3-of-3: the voting engines agree on every outcome', new Set(forms).size === 1,
-  new Set(forms).size === 1 ? 'identical' : Object.entries(outcomes).map(([k, o]) => `${k}: ${JSON.stringify(o)}`).join(' | '));
-process.exit(t.report(process.argv[2], { outcomes }) ? 1 : 0);
+const parity = compareOutcomes(outcomes);
+t.check(`${parity.count}-of-${parity.count}: the voting engines agree on every outcome`, parity.agreed, parity.detail);
+process.exit(t.report(process.argv[2], { voters: engines.map((e) => e.id), outcomes }) ? 1 : 0);
