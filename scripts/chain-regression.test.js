@@ -50,3 +50,21 @@ test('compareOutcomes detects N-of-N agreement and divergence', () => {
   assert.equal(bad.count, 2);
   assert.match(bad.detail, /go-1/);
 });
+
+test('numeric outcome fields are held to agreement by the #1139 rule', () => {
+  const sample = { blocksWhileParked: 0, blocksAfterClose: 0, parked: { head: 'IN_REVIEW' } };
+  const ok = compareOutcomes({ 'cpp-1': sample, 'lsp-1': sample });
+  assert.deepEqual(ok.numeric, []);
+
+  const bad = compareOutcomes({
+    'cpp-1': sample,
+    'lsp-1': { ...sample, blocksAfterClose: 2 },
+    'go-1': { parked: { head: 'IN_REVIEW' }, blocksWhileParked: 0 },
+  });
+  assert.equal(bad.agreed, false);
+  assert.deepEqual(bad.numeric, [
+    'blocksAfterClose: instances disagree (cpp-1=0, go-1=nothing, lsp-1=2); the machine registry holds no value '
+      + 'for blocksAfterClose [CI#1139: instances must agree; the machine registry annotates, never decides]',
+  ]);
+  assert.match(bad.detail, /^blocksAfterClose: instances disagree/);
+});
