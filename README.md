@@ -176,7 +176,7 @@ Routes:
 
 Every event the service commits is also written to stdout as one JSON line (`"kind": "lifecycle.event"`, the line as the log holds it), unless `LIFECYCLE_EVENT_LINES=off`.
 
-**Retention** (#73). At start the lifecycle keeps a history of the last `LIFECYCLE_HISTORY_RUNS` runs (default `2`; `0` keeps everything) and prunes the rest from `state.json` and `events.jsonl`. A run is one start under one `LIFECYCLE_RUN_ID`. `scripts/up.js` sets a new one on every invocation, so each universe start is a run, while a restart under the same id stays in its run.
+**Retention** (#73). At start the lifecycle keeps a history of the last `LIFECYCLE_HISTORY_RUNS` runs (default `2`; `0` keeps everything) and prunes the rest from `state.json` and `events.jsonl`. A run is one start under one `LIFECYCLE_RUN_ID`. `scripts/up.js` sets a new one on every invocation, so each universe start is a run, while a restart under the same id stays in its run. The unit is runs (owner, 2026-12-22), and the default matches RealityEngine_CI's regression, which keeps 2 run histories (`--keep-runs`, `REGRESSION_KEEP_RUNS`).
 - **What goes:** closed and abandoned frames that ended before the oldest kept run, and what only they held (heads, released lanes, K-line mappings, receipts, and the assets their documents name when no kept frame names them, with those assets' findings and dispositions).
 - **What stays:**
   - Open frames, however old.
