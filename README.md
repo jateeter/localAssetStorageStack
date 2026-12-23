@@ -174,7 +174,15 @@ Routes:
   - Per message: one permit or one hold, and a release only after a hold, once.
 - `GET /egress[?messageId=]`, `GET /egress/:id`, `POST /egress/:id/verify`: read the records and check a record's signature.
 
-Every event the service commits is also written to stdout as one JSON line (`"kind": "lifecycle.event"`, the line as the log holds it), unless `LIFECYCLE_EVENT_LINES=off`. RealityEngine_CI's Promtail picks up this stack's containers by their `org.realityengine.stack=localassetstoragestack` label and sends the lines to Loki, where its `asset-workflow` Grafana dashboard follows each asset through the workflow (ROADMAP phase 10).
+Every event the service commits is also written to stdout as one JSON line (`"kind": "lifecycle.event"`, the line as the log holds it), unless `LIFECYCLE_EVENT_LINES=off`.
+
+**Retention** (#73). At start the lifecycle keeps a history of the last `LIFECYCLE_HISTORY_RUNS` runs (default `2`; `0` keeps everything) and prunes the rest from `state.json` and `events.jsonl`. A run is one start under one `LIFECYCLE_RUN_ID`. `scripts/up.js` sets a new one on every invocation, so each universe start is a run, while a restart under the same id stays in its run. The unit is runs (owner, 2026-12-22), and the default matches RealityEngine_CI's regression, which keeps 2 run histories (`--keep-runs`, `REGRESSION_KEEP_RUNS`).
+- **What goes:** closed and abandoned frames that ended before the oldest kept run, and what only they held (heads, released lanes, K-line mappings, receipts, and the assets their documents name when no kept frame names them, with those assets' findings and dispositions).
+- **What stays:**
+  - Open frames, however old.
+  - Assets that no frame has ever named.
+  - `/keys`, so a receipt someone holds still verifies offline. `GET /receipts/:id` answers 404 once a receipt is pruned.
+- **The event log** keeps the lines from the cutoff on, or from the oldest open frame's start when that is earlier. Its first line becomes a checkpoint (`{"checkpoint": {"seq", "hash", "prunedAt"}}`) that verification chains from. `GET /metrics` event counters then count only the kept history. RealityEngine_CI's Promtail picks up this stack's containers by their `org.realityengine.stack=localassetstoragestack` label and sends the lines to Loki, where its `asset-workflow` Grafana dashboard follows each asset through the workflow (ROADMAP phase 10).
 
 OpenClaw agents (ROADMAP phase 8) and dokieli notifications (phase 5) are pending.
 

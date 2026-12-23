@@ -7,6 +7,7 @@ import { inboxClient } from './inbox.js';
 import { accessClient } from './access.js';
 import { loadReviewRules } from './review-rules.js';
 import { installProfileDispatcher } from './client-tls.js';
+import { applyRetention, historyRuns } from './retention.js';
 
 // Every fetch and WebSocket this process opens offers the transport profile and
 // the library signature list (lass#58), before any of them is made.
@@ -76,11 +77,22 @@ const klines = {
 let reviewRulesLoaded;
 try { reviewRulesLoaded = loadReviewRules(process.env.REVIEW_RULES_DIR || ''); } catch (e) { fail(e.message); }
 console.log(`review rules: ${[...reviewRulesLoaded.byDomain.keys()].join(', ') || 'none (every frame is held to the baseline)'}`);
+// Retention (#73): this start is a run; history before the last
+// LIFECYCLE_HISTORY_RUNS runs (default 2, 0 keeps everything) is pruned from the
+// state and the event log before either is in use. A bad value stops the service.
+const store = new Store(process.env.DATA_FILE || `${dataDir}/state.json`);
+const logFile = `${dataDir}/events.jsonl`;
+let retention;
+try {
+  retention = applyRetention({ store, logFile, keep: historyRuns(process.env.LIFECYCLE_HISTORY_RUNS), runId: process.env.LIFECYCLE_RUN_ID || '' });
+} catch (e) { fail(e.message); }
+console.log(`retention: keep ${retention.keep || 'all'} run(s), ${retention.runs} recorded; ` +
+  (retention.cutoff ? `pruned before ${retention.logCutoff}: ${JSON.stringify(retention.state)}, ${retention.log.removed} event line(s)` : 'nothing pruned'));
 const server = createApp({
   reviewRulesLoaded,
   tokens,
   klines,
-  store: new Store(process.env.DATA_FILE || `${dataDir}/state.json`),
+  store,
   podOrigin: cssOrigin,
   registryFile: process.env.REGISTRY_FILE || '',
   tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) },
@@ -114,7 +126,7 @@ const server = createApp({
     }
   }),
   receipts: receiptSigner({ keyFile: `${dataDir}/receipt-key.pem` }),
-  log: eventLog({ file: `${dataDir}/events.jsonl` }),
+  log: eventLog({ file: logFile }),
   // Each event line on stdout too, for Loki (ROADMAP phase 10): RealityEngine_CI's
   // Promtail reads this container's log. LIFECYCLE_EVENT_LINES=off keeps them out.
   eventOut: process.env.LIFECYCLE_EVENT_LINES === 'off' ? null
