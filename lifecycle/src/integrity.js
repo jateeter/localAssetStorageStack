@@ -11,6 +11,7 @@
 //   pinned ETag (If-Match).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { thumbprint } from './jose.js';
 
 export class IntegrityError extends Error {
@@ -110,6 +111,10 @@ const GENESIS = '0'.repeat(64);
 // SHA-256 of the line's canonical form without `hash`, and `prev` the hash of
 // the line before (GENESIS for the first). append() returns once the line is
 // on disk (fsync).
+//
+// A pruned log (retention.js, #73) begins with a checkpoint line,
+// { checkpoint: { seq, hash, prunedAt } }: the seq and hash of the last line
+// removed. The chain is verified from it, and read() leaves it out.
 export function eventLog({ file = '', now = () => new Date().toISOString() } = {}) {
   let seq = 0;
   let prev = GENESIS;
@@ -117,7 +122,7 @@ export function eventLog({ file = '', now = () => new Date().toISOString() } = {
   if (file && fs.existsSync(file)) {
     const check = verifyLog(fs.readFileSync(file, 'utf8'));
     if (!check.ok) throw new Error(`event log ${file} is broken at line ${check.line}: ${check.error}`);
-    seq = check.count;
+    seq = check.seq;
     prev = check.last;
   }
   const fd = file ? fs.openSync(file, 'a', 0o600) : null;
@@ -133,30 +138,72 @@ export function eventLog({ file = '', now = () => new Date().toISOString() } = {
     },
     read(filter = () => true) {
       const text = file ? fs.readFileSync(file, 'utf8') : mem.join('');
-      return text.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(filter);
+      return text.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => !e.checkpoint).filter(filter);
     },
     get head() { return { seq, hash: prev }; },
     close() { if (fd !== null) fs.closeSync(fd); }
   };
 }
 
-// Checks every line's hash and its link to the one before.
+// Checks every line's hash and its link to the one before, from GENESIS or
+// from the checkpoint a pruned log begins with. `count` is the lines checked,
+// `seq` the last line's sequence number.
 export function verifyLog(text) {
   let prev = GENESIS;
   let count = 0;
+  let base = 0;
   const lines = text.split('\n');
   for (let i = 0; i < lines.length; i += 1) {
     if (!lines[i]) { if (i === lines.length - 1) break; return { ok: false, line: i + 1, error: 'empty line' }; }
     let entry;
     try { entry = JSON.parse(lines[i]); } catch { return { ok: false, line: i + 1, error: 'not JSON' }; }
+    if (entry.checkpoint) {
+      const c = entry.checkpoint;
+      if (i !== 0) return { ok: false, line: i + 1, error: 'a checkpoint after the first line' };
+      if (!Number.isInteger(c.seq) || c.seq < 1 || typeof c.hash !== 'string' || !/^[0-9a-f]{64}$/.test(c.hash)) {
+        return { ok: false, line: 1, error: 'malformed checkpoint' };
+      }
+      prev = c.hash;
+      base = c.seq;
+      continue;
+    }
     const { hash, ...rest } = entry;
-    if (entry.seq !== count + 1) return { ok: false, line: i + 1, error: `sequence ${entry.seq}, expected ${count + 1}` };
+    if (entry.seq !== base + count + 1) return { ok: false, line: i + 1, error: `sequence ${entry.seq}, expected ${base + count + 1}` };
     if (entry.prev !== prev) return { ok: false, line: i + 1, error: 'chain broken' };
     if (sha256(canonical(rest)) !== hash) return { ok: false, line: i + 1, error: 'hash mismatch' };
     prev = hash;
     count += 1;
   }
-  return { ok: true, count, last: prev };
+  return { ok: true, count, seq: base + count, last: prev };
+}
+
+// Removes the lines committed before `at` (an ISO time), replacing them with a
+// checkpoint, in one durable replace (tmp, fsync, rename, as Store.save). Lines
+// are in commit order, so what stays is a contiguous tail and stays a chain.
+// Refuses a log that does not verify: nothing broken is ever rewritten.
+export function pruneLogBefore(file, at, now = () => new Date().toISOString()) {
+  const text = fs.readFileSync(file, 'utf8');
+  const check = verifyLog(text);
+  if (!check.ok) throw new Error(`event log ${file} is broken at line ${check.line}: ${check.error}; not pruned`);
+  const lines = text.split('\n').filter(Boolean);
+  let cut = lines.length && JSON.parse(lines[0]).checkpoint ? 1 : 0;
+  const first = cut;
+  while (cut < lines.length && JSON.parse(lines[cut]).at < at) cut += 1;
+  if (cut === first) return { removed: 0, kept: lines.length - first };
+  const last = JSON.parse(lines[cut - 1]);
+  const checkpoint = JSON.stringify({ checkpoint: { seq: last.seq, hash: last.hash, prunedAt: now() } });
+  const tmp = `${file}.tmp`;
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, [checkpoint, ...lines.slice(cut)].map((l) => `${l}\n`).join(''));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+  const dir = fs.openSync(path.dirname(file), 'r');
+  try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+  return { removed: cut - first, kept: lines.length - cut, checkpoint: { seq: last.seq, hash: last.hash } };
 }
 
 // --- pod reads and writes -------------------------------------------------------------

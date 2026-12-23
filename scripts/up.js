@@ -169,7 +169,9 @@ const lifecyclePort = await allocatePort();
 execFileSync('docker', ['compose', 'up', '-d', '--build', '--wait'], {
   cwd: root,
   stdio: 'inherit',
-  env: { ...composeEnv, LIFECYCLE_HOST_PORT: String(lifecyclePort) }
+  // A new run id each invocation: the lifecycle container is recreated and its
+  // retention counts this start as a run (#73).
+  env: { ...composeEnv, LIFECYCLE_HOST_PORT: String(lifecyclePort), LIFECYCLE_RUN_ID: `run-${new Date().toISOString()}` }
 });
 
 const published = compose(['port', 'lifecycle', '8443']).trim().split('\n')[0];

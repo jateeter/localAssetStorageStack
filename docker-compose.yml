@@ -114,6 +114,11 @@ services:
       # instance's pod and WebID, the preparer fallback, and the instance UUID
       # table whose sandbox lane starts nothing.
       STARTER_TOKEN: ${STARTER_TOKEN:-}
+      # Retention (#73): history kept, in runs (default 2; 0 keeps everything).
+      # scripts/up.js sets a new LIFECYCLE_RUN_ID on every invocation, which
+      # recreates this container, so each universe start is a run.
+      LIFECYCLE_HISTORY_RUNS: ${LIFECYCLE_HISTORY_RUNS:-2}
+      LIFECYCLE_RUN_ID: ${LIFECYCLE_RUN_ID:-}
       STARTER_TOKENS_FILE: /run/secrets/starter-tokens
       INSTANCE_PODS_FILE: /registry/instance-pods.json
       INSTANCE_UUIDS_FILE: /registry/instance-uuids.json
