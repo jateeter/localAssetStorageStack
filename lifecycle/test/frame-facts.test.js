@@ -4,6 +4,7 @@
 // The lifecycle projects both onto the clone's non-lane cells (0-1, 8-15) and
 // zeroes every block sensor source on clone release, frame close or abandon.
 import test from 'node:test';
+import { TEST_VOTER_KEYS, signedEntryVote } from './support/entry-vote.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -44,6 +45,7 @@ test.before(async () => {
   const rolesFile = path.join(dir, 'roles.json');
   fs.writeFileSync(rolesFile, JSON.stringify({ roles: { [alice.webId]: ['author'] } }));
   server = createApp({
+    voterKeys: TEST_VOTER_KEYS,
     tokens, podOrigin: CSS.slice(0, -1), rolesFile, capabilities: capabilityIssuer(), pod: pod.client, link,
     log: eventLog({ file: path.join(dir, 'events.jsonl') }),
     verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }),
@@ -69,7 +71,10 @@ const call = (method, p, who, body) => {
   if (typeof who === 'string' && tokens[who]) headers.authorization = `Bearer ${tokens[who]}`;
   else if (typeof who === 'string') headers.authorization = `Bearer ${who}`;
   else if (who?.webId) Object.assign(headers, who.headers(method, base + p.split('?')[0]));
-  return request(method, base + p, headers, body && JSON.stringify(body));
+  const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+    ? { ...body, entryVote: signedEntryVote() }
+    : body;
+  return request(method, base + p, headers, effectiveBody && JSON.stringify(effectiveBody));
 };
 
 async function openGovFrame(facts) {

@@ -37,7 +37,8 @@ t.check('the lifecycle pinned what CSS serves (ETag)', reg.status === 201 && reg
 
 // Offline receipt verification: the frame-built receipt, against /keys.
 const frame = await lc('POST', '/frames', 'registrar', { documents: [{ assetId: reg.body.id }], preparer: author.webId,
-  case: { delimiter: 'smoke' }, first: { next: { engineId: 'smoke', templateId: 'machine-smoke' } } });
+  case: { delimiter: 'smoke' }, first: { next: { engineId: 'smoke', templateId: 'machine-smoke' } },
+  entryVote: cfg.signedEntryVote({ voteId: `smoke-${Date.now()}` }) });
 const hist = await lc('GET', `/frames/${frame.body.frameId}/history`, 'engine');
 const built = (hist.body || []).find((e) => e.type === 'frame.built');
 const receipt = (await lc('GET', `/receipts/${built?.receiptId}`, 'engine')).body;

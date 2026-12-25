@@ -120,6 +120,7 @@ services:
       LIFECYCLE_HISTORY_RUNS: ${LIFECYCLE_HISTORY_RUNS:-2}
       LIFECYCLE_RUN_ID: ${LIFECYCLE_RUN_ID:-}
       STARTER_TOKENS_FILE: /run/secrets/starter-tokens
+      ACS_VOTER_KEYS_FILE: /run/secrets/acs-voter-keys
       INSTANCE_PODS_FILE: /registry/instance-pods.json
       INSTANCE_UUIDS_FILE: /registry/instance-uuids.json
       FALLBACK_PREPARER_WEBID: ${FALLBACK_PREPARER_WEBID:-}
@@ -145,7 +146,7 @@ services:
       - ${REVIEW_RULES_HOST_DIR:-./runtime/review-rules}:/review-rules:ro
       - ./runtime/pki/lifecycle:/pki/self:ro
       - ./runtime/pki/ca.crt:/pki/ca.crt:ro
-    secrets: [lifecycle-account, starter-tokens]
+    secrets: [lifecycle-account, starter-tokens, acs-voter-keys]
     ports:
       - target: 8443
         published: "${LIFECYCLE_HOST_PORT:-0}"
@@ -162,6 +163,8 @@ secrets:
     file: ${ASSETS_SECRETS_DIR:-${HOME}/.reality-engine/secrets/localAssetStorageStack}/lifecycle-account.json
   starter-tokens:
     file: ${ASSETS_SECRETS_DIR:-${HOME}/.reality-engine/secrets/localAssetStorageStack}/starter-tokens.json
+  acs-voter-keys:
+    file: ${ASSETS_SECRETS_DIR:-${HOME}/.reality-engine/secrets/localAssetStorageStack}/acs-voter-keys.json
 
 volumes:
   css-data:

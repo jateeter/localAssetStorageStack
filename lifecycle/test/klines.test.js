@@ -5,6 +5,7 @@
 // Sole-use keys are bound to their instance; sandbox replicas start nothing;
 // template ids are signed here and cannot be forged.
 import test from 'node:test';
+import { TEST_VOTER_KEYS, signedEntryVote } from './support/entry-vote.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,6 +39,7 @@ let server, base, receipts;
 test.before(async () => {
   receipts = receiptSigner();
   server = createApp({
+    voterKeys: TEST_VOTER_KEYS,
     tokens, podOrigin: CSS.slice(0, -1), capabilities: capabilityIssuer(), pod: pod.client, receipts,
     log: eventLog({ file: path.join(dir, 'events.jsonl') }),
     engineCheck: async () => 'carries',
@@ -69,8 +71,13 @@ const request = (method, url, headers, body) => new Promise((resolve, reject) =>
   if (body !== undefined && body !== null) req.write(body);
   req.end();
 });
-const call = (method, p, token, body) => request(method, base + p,
-  { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body && JSON.stringify(body));
+const call = (method, p, token, body) => {
+  const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+    ? { ...body, entryVote: signedEntryVote() }
+    : body;
+  return request(method, base + p,
+    { 'content-type': 'application/json', authorization: `Bearer ${token}` }, effectiveBody && JSON.stringify(effectiveBody));
+};
 let lamport = 100;
 const key = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const kline = (instance, extra = {}) => {

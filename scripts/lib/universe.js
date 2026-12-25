@@ -17,6 +17,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dpopKey, dpopProof } from '../../lifecycle/src/jose.js';
+import { createSignedEntryVote, loadVoterKeys } from '../../lifecycle/src/frame-policy.js';
 import { readAccounts, secretsHome, serviceTokens } from './secrets-home.js';
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -37,6 +38,12 @@ export function config() {
     managerUrl: process.env.MANAGER_URL || '',
     registryUrl: process.env.RE_REGISTRY_URL || '',
     accounts: readAccounts(home),
+    voterKeys: loadVoterKeys(path.join(home, 'acs-voter-keys.json')),
+    signedEntryVote: (opts = {}) => createSignedEntryVote({
+      voterKeys: loadVoterKeys(path.join(home, 'acs-voter-keys.json')),
+      disposition: 'allow',
+      ...opts,
+    }),
     harness: { ca: read('RE_HARNESS_TLS_CA'), cert: read('RE_HARNESS_TLS_CERT'), key: read('RE_HARNESS_TLS_KEY') }
   };
 }

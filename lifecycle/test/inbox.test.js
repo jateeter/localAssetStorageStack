@@ -4,6 +4,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import { TEST_VOTER_KEYS, signedEntryVote } from './support/entry-vote.js';
 import { createApp } from '../src/app.js';
 import { tlsFixture } from './support/tls.js';
 import { inboxOf, parseActivity, parseAnnotation } from '../src/inbox.js';
@@ -90,11 +91,14 @@ test('an annotation announced to the asset\'s inbox becomes a finding on its fra
   pod.put(doc, 'same bytes, new ETag');
   const ib = inboxPod(pod);
   const fx = tlsFixture();
-  const server = createApp({ tokens, podOrigin: CSS.slice(0, -1), pod: pod.client, inbox: ib.client, tls: fx.tls });
+  const server = createApp({ tokens, voterKeys: TEST_VOTER_KEYS, podOrigin: CSS.slice(0, -1), pod: pod.client, inbox: ib.client, tls: fx.tls });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `https://127.0.0.1:${server.address().port}`;
   const call = async (method, p, who, body) => {
-    const r = await fx.request(`${base}${p}`, { method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+    const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+      ? { ...body, entryVote: signedEntryVote() }
+      : body;
+    const r = await fx.request(`${base}${p}`, { method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, body: effectiveBody && JSON.stringify(effectiveBody) });
     return { status: r.status, body: await r.json() };
   };
   try {
@@ -166,12 +170,15 @@ test('a running service watches a newly registered asset\'s inbox and records wh
   const channels = new Map();
   ib.client.subscribe = async (topic, { onMessage }) => { channels.set(topic, onMessage); return { close() {} }; };
   const fx = tlsFixture();
-  const server = createApp({ tokens, podOrigin: CSS.slice(0, -1), pod: pod.client, inbox: ib.client, tls: fx.tls });
+  const server = createApp({ tokens, voterKeys: TEST_VOTER_KEYS, podOrigin: CSS.slice(0, -1), pod: pod.client, inbox: ib.client, tls: fx.tls });
   server.inboxes.start();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `https://127.0.0.1:${server.address().port}`;
   const call = async (method, p, who, body) => {
-    const r = await fx.request(`${base}${p}`, { method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+    const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+      ? { ...body, entryVote: signedEntryVote() }
+      : body;
+    const r = await fx.request(`${base}${p}`, { method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, body: effectiveBody && JSON.stringify(effectiveBody) });
     return { status: r.status, body: await r.json() };
   };
   try {
@@ -224,11 +231,14 @@ test('dokieli\'s real notification becomes a corroborated finding with its text'
   pod.put(DOKIELI.doc, 'v1');
   const ib = inboxPod(pod);
   const fx = tlsFixture();
-  const server = createApp({ tokens, podOrigin: CSS.slice(0, -1), pod: pod.client, inbox: ib.client, tls: fx.tls });
+  const server = createApp({ tokens, voterKeys: TEST_VOTER_KEYS, podOrigin: CSS.slice(0, -1), pod: pod.client, inbox: ib.client, tls: fx.tls });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `https://127.0.0.1:${server.address().port}`;
   const call = async (method, p, who, body) => {
-    const r = await fx.request(`${base}${p}`, { method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+    const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+      ? { ...body, entryVote: signedEntryVote() }
+      : body;
+    const r = await fx.request(`${base}${p}`, { method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, body: effectiveBody && JSON.stringify(effectiveBody) });
     return { status: r.status, body: await r.json() };
   };
   try {
