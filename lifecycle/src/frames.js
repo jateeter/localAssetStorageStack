@@ -38,7 +38,7 @@ const DEFAULT_SCOPES = ['frame:read', 'frame:return', 'pod:read'];
 const OPEN = (status) => status === 'captured' || status === 'parked';
 
 import { AGENT_SCOPE_CEILING, BASELINE, NON_REVIEW_ROLES, judgedUnder } from './review-rules.js';
-import { evaluateFrameEntryPolicy } from './frame-policy.js';
+import { evaluateFrameEntryPolicy, pinnedPolicyBundle } from './frame-policy.js';
 
 export class Raw {
   constructor(bytes, contentType, etag) { this.bytes = bytes; this.contentType = contentType; this.etag = etag; }
@@ -66,7 +66,7 @@ function parseFacts(obj, need, allowEmpty = false) {
 }
 
 export function mountFrames(ctx) {
-  const { route, need, allow, d, commit, receipt, asset, readPod, pod, capabilities, actor, engineCheck, now, id, applyPin } = ctx;
+  const { route, need, allow, d, commit, receipt, asset, readPod, pod, capabilities, actor, engineCheck, now, id, applyPin, voterKeys } = ctx;
   // The domain's review rules a frame was built under (review-rules.js).
   const rules = ctx.rules || { bind: () => ({ domain: null, version: BASELINE.version, sha256: null }), of: () => BASELINE };
   d().frames ||= {};
@@ -213,14 +213,21 @@ export function mountFrames(ctx) {
       return { assetId: a.id, revision: a.current?.revision ?? null };
     });
     const initialFacts = body.facts === undefined ? {} : parseFacts(body.facts, need, true);
+    const { _klineObservation, ...frameExtra } = extra;
     // Deterministic ACS frame-establishment policy gate (localAssetStorageStack#40,
     // RealityEngine_CI#928, RealityEngine_Manager#384): pins bundleVersion,
     // policyDigest (SHA-256 of lifecycle/policy/acs_frame_gate.rego), and klineRef.
-    const policyDecision = evaluateFrameEntryPolicy({
-      entryVote: body.entryVote ?? null,
-      first: body.first ?? null,
-      klineRef: extra.klineId ?? body.klineRef ?? null,
-    });
+    // External POST /frames ALWAYS enforces the cryptographically verified 5-of-5
+    // entry vote; internal sole-use starter K-line observation capture passes
+    // extra._klineObservation when no entryVote is attached.
+    const policyDecision = (_klineObservation === true && body.entryVote == null)
+      ? { allow: true, disposition: 'allow', reasonCodes: [], policyReferences: { ...pinnedPolicyBundle(), klineRef: frameExtra.klineId ?? body.klineRef ?? null } }
+      : evaluateFrameEntryPolicy({
+        entryVote: body.entryVote ?? null,
+        first: body.first ?? null,
+        klineRef: frameExtra.klineId ?? body.klineRef ?? null,
+        voterKeys,
+      });
     if (!policyDecision.allow) {
       const by = actor(principal);
       const denied = receipt('frame-policy-denied', {
@@ -259,7 +266,7 @@ export function mountFrames(ctx) {
       return: null, facts: initialFacts, continuations: [], current: null, status: 'open', headStatus: null, pointer: null, createdAt: now(),
       // What the frame's lanes report (lanes.js): set as the observations happen.
       observed: { pinned: false, approved: false, rework: false },
-      ...extra
+      ...frameExtra
     };
     const first = body.first || {};
     const spec = { next: checkNext(first.next), resumableBy: checkResumer(f, first.resumableBy || { role: 'engine' }), scopes: checkScopes(f, first.scopes), onStale: 'k0' };

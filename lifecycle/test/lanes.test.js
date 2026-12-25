@@ -4,6 +4,7 @@
 // observations to that engine's PE.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { TEST_VOTER_KEYS, signedEntryVote } from './support/entry-vote.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,6 +48,7 @@ test.before(async () => {
   const rolesFile = path.join(dir, 'roles.json');
   fs.writeFileSync(rolesFile, JSON.stringify({ roles: { [alice.webId]: ['author'], [bob.webId]: ['reviewer'] } }));
   server = createApp({
+    voterKeys: TEST_VOTER_KEYS,
     tokens, podOrigin: CSS.slice(0, -1), rolesFile, capabilities: capabilityIssuer(), pod: pod.client, link,
     log: eventLog({ file: path.join(dir, 'events.jsonl') }),
     verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }),
@@ -71,7 +73,10 @@ const call = (method, p, who, body) => {
   const headers = { 'content-type': 'application/json' };
   if (typeof who === 'string') headers.authorization = `Bearer ${tokens[who]}`;
   else if (who?.webId) Object.assign(headers, who.headers(method, base + p.split('?')[0]));
-  return request(method, base + p, headers, body && JSON.stringify(body));
+  const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+    ? { ...body, entryVote: signedEntryVote() }
+    : body;
+  return request(method, base + p, headers, effectiveBody && JSON.stringify(effectiveBody));
 };
 async function frameOn(templateId = 'machine-ifrs-sec01', extra = {}) {
   n += 1;
@@ -194,11 +199,16 @@ test('a PE that cannot be reached is recorded, never silent, and never fails the
 });
 
 test('without an instance registry the allocation is recorded unwired, and nothing is sent', async () => {
-  const app = createApp({ tokens, podOrigin: CSS.slice(0, -1), capabilities: capabilityIssuer(), pod: pod.client, log: eventLog(),
+  const app = createApp({ tokens, voterKeys: TEST_VOTER_KEYS, podOrigin: CSS.slice(0, -1), capabilities: capabilityIssuer(), pod: pod.client, log: eventLog(),
     tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) } });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const other = `https://127.0.0.1:${app.address().port}`;
-  const go = (method, p, body) => request(method, other + p, { 'content-type': 'application/json', authorization: `Bearer ${tokens[p === '/assets' ? 'registrar' : 'engine']}` }, body && JSON.stringify(body));
+  const go = (method, p, body) => {
+    const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+      ? { ...body, entryVote: signedEntryVote() }
+      : body;
+    return request(method, other + p, { 'content-type': 'application/json', authorization: `Bearer ${tokens[p === '/assets' ? 'registrar' : 'engine']}` }, effectiveBody && JSON.stringify(effectiveBody));
+  };
   try {
     n += 1;
     const url = `${CSS}alice/assets/unwired-${n}.html`;

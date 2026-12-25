@@ -148,6 +148,15 @@ try {
   fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(held, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
   fs.chmodSync(file, 0o600);
+  // 5-of-5 ACS voter HMAC-SHA256 keys (CI#929) verified by the frame entry gate.
+  const voterFile = path.join(secretsDir, 'acs-voter-keys.json');
+  const voterHeld = fs.existsSync(voterFile) ? JSON.parse(fs.readFileSync(voterFile, 'utf8')) : {};
+  for (const voterId of ['cpp-1', 'lsp-1', 'scala-1', 'rust-1', 'go-1']) {
+    voterHeld[voterId] ||= crypto.randomBytes(32).toString('hex');
+  }
+  fs.writeFileSync(`${voterFile}.tmp`, `${JSON.stringify(voterHeld, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(`${voterFile}.tmp`, voterFile);
+  fs.chmodSync(voterFile, 0o600);
   // The instance UUID table, whose sandbox lane the lifecycle refuses: not a secret.
   const table = path.join(process.env.RE_INSTANCE_STATE_DIR || path.join(os.homedir(), '.reality-engine'), 'instance-uuids.json');
   const copy = path.join(root, 'runtime', 'instance-uuids.json');

@@ -69,7 +69,8 @@ async function build(e, { preparer, upstreamRefs = [], entity }) {
   const { doc, asset } = await newAsset(`ifrs-${e.id}-${entity}`);
   const r = await lc('POST', '/frames', 'registrar', { documents: [{ assetId: asset.id }], preparer: preparer.webId, upstreamRefs,
     case: { delimiter: 'ifrs-approval-case', entity: `${entity}-${e.id}-${run}`, period: '2026-Q4', assetType: 'COMPLIANCE-REVIEW' },
-    action: 'prepare', first: { next: { engineId: e.id, templateId: T1 } } });
+    action: 'prepare', first: { next: { engineId: e.id, templateId: T1 } },
+    entryVote: cfg.signedEntryVote({ voteId: `chain-${e.id}-${entity}-${run}` }) });
   if (r.status !== 201) throw new Error(`${e.id}: frame refused ${r.status} ${JSON.stringify(r.body)}`);
   assetOf[r.body.frameId] = { doc, asset };
   return r.body.frameId;

@@ -5,15 +5,52 @@
 # I/O. The SHA-256 of this module is pinned in every frame's policyReferences
 # and frame-built receipt, and serves as the rung-4 OPA interoperability oracle
 # alongside lifecycle/src/frame-policy.js.
+#
+# Fail-closed semantics:
+# - Missing/null vote -> deny (missing_entry_vote)
+# - Missing/empty disposition -> deny (missing_vote_disposition)
+# - Unknown disposition (not in allow|ask|deny) -> deny (unknown_vote_disposition)
+# - Quorum always enforced (default 5-of-5; requiredQuorum < 5 or voterCount < required) -> deny (insufficient_quorum)
+# - Cryptographic signature verification required (signaturesVerified == true,
+#   quorumAgreed == true, verified == true) -> deny (split_or_unverifiable_vote)
 package re.acs.frame_gate
 
 import rego.v1
 
 bundle_version := "re-acs-frame-gate/1.0.0"
 
+default_required_quorum := 5
+
+allowed_dispositions := {"allow", "ask", "deny"}
+
 default allow := false
 
 default disposition := "deny"
+
+deny_reasons contains "missing_entry_vote" if {
+	not input.vote
+}
+
+deny_reasons contains "missing_vote_disposition" if {
+	input.vote != null
+	not input.vote.disposition
+}
+
+deny_reasons contains "missing_vote_disposition" if {
+	input.vote != null
+	input.vote.disposition == ""
+}
+
+deny_reasons contains "unknown_vote_disposition" if {
+	input.vote != null
+	input.vote.disposition != ""
+	not input.vote.disposition in allowed_dispositions
+}
+
+deny_reasons contains "split_or_unverifiable_vote" if {
+	input.vote != null
+	not input.vote.signaturesVerified
+}
 
 deny_reasons contains "split_or_unverifiable_vote" if {
 	input.vote != null
@@ -27,7 +64,23 @@ deny_reasons contains "split_or_unverifiable_vote" if {
 
 deny_reasons contains "insufficient_quorum" if {
 	input.vote != null
-	input.vote.requiredQuorum > 0
+	not input.vote.voterCount
+}
+
+deny_reasons contains "insufficient_quorum" if {
+	input.vote != null
+	input.vote.voterCount < default_required_quorum
+}
+
+deny_reasons contains "insufficient_quorum" if {
+	input.vote != null
+	input.vote.requiredQuorum != null
+	input.vote.requiredQuorum < default_required_quorum
+}
+
+deny_reasons contains "insufficient_quorum" if {
+	input.vote != null
+	input.vote.requiredQuorum != null
 	input.vote.voterCount < input.vote.requiredQuorum
 }
 

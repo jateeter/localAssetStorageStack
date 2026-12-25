@@ -13,11 +13,15 @@ import { capabilityIssuer, solidOidcVerifier } from '../src/identity.js';
 import { eventLog, receiptSigner } from '../src/integrity.js';
 import {
   BUNDLE_VERSION,
+  DEFAULT_REQUIRED_QUORUM,
   REGO_MODULE_PATH,
   assertDeterministicRego,
+  createSignedEntryVote,
   evaluateFrameEntryPolicy,
   pinnedPolicyBundle,
+  signInstanceVerdict,
 } from '../src/frame-policy.js';
+import { TEST_VOTER_KEYS, signedEntryVote } from './support/entry-vote.js';
 import { fakeIssuer } from './support/issuer.js';
 import { fakePod } from './support/pod.js';
 
@@ -50,6 +54,7 @@ test.before(async () => {
   log = eventLog({ file: path.join(dir, 'events.jsonl') });
   server = createApp({
     tokens,
+    voterKeys: TEST_VOTER_KEYS,
     podOrigin: CSS.slice(0, -1),
     rolesFile,
     capabilities: capabilityIssuer(),
@@ -98,11 +103,28 @@ async function registerAsset() {
   return reg.body.id;
 }
 
-test('acs_frame_gate.rego is purely deterministic and its SHA-256 matches pinnedPolicyBundle()', () => {
+test('acs_frame_gate.rego is purely deterministic, mirrors JS fail-closed rules, and matches pinnedPolicyBundle()', () => {
   const src = fs.readFileSync(REGO_MODULE_PATH, 'utf8');
   assert.equal(assertDeterministicRego(src).deterministic, true);
   assert.equal(assertDeterministicRego('allow if { http.send({}) }').deterministic, false);
   assert.equal(assertDeterministicRego('allow if { time.now_ns() > 0 }').deterministic, false);
+
+  // Rego oracle parity with JS mirror: every fail-closed reason is codified in Rego.
+  for (const reason of [
+    'missing_entry_vote',
+    'missing_vote_disposition',
+    'unknown_vote_disposition',
+    'split_or_unverifiable_vote',
+    'insufficient_quorum',
+    'policy_bundle_version_mismatch',
+    'policy_digest_mismatch',
+    'vote_denied',
+    'ask_requires_human_step',
+  ]) {
+    assert.ok(src.includes(`"${reason}"`), `acs_frame_gate.rego must codify ${reason}`);
+  }
+  assert.ok(src.includes('default_required_quorum := 5'), 'Rego must enforce 5-of-5 quorum by default');
+  assert.ok(src.includes('not input.vote.signaturesVerified'), 'Rego must require cryptographic signaturesVerified');
 
   const expectedDigest = crypto.createHash('sha256').update(src, 'utf8').digest('hex');
   const bundle = pinnedPolicyBundle();
@@ -110,64 +132,105 @@ test('acs_frame_gate.rego is purely deterministic and its SHA-256 matches pinned
   assert.equal(bundle.policyDigest, expectedDigest);
 });
 
-test('evaluateFrameEntryPolicy enforces fail-closed vote, quorum, digest, and ask rules', () => {
+test('evaluateFrameEntryPolicy fails closed on missing vote, missing/unknown disposition, low quorum, forged booleans, and bad signatures', () => {
   const bundle = pinnedPolicyBundle();
 
-  // Split or unverifiable vote -> DENY (RealityEngine_Manager#384).
-  const split = evaluateFrameEntryPolicy({
-    entryVote: { quorumAgreed: false, verified: true, voterCount: 5, requiredQuorum: 5 },
-  });
-  assert.equal(split.allow, false);
-  assert.equal(split.disposition, 'deny');
-  assert.deepEqual(split.reasonCodes, ['split_or_unverifiable_vote']);
+  // 1. Missing vote -> DENY (no fail-open legacy path).
+  const missing = evaluateFrameEntryPolicy({ entryVote: null, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(missing.allow, false);
+  assert.equal(missing.disposition, 'deny');
+  assert.deepEqual(missing.reasonCodes, ['missing_entry_vote']);
 
-  const unverifiable = evaluateFrameEntryPolicy({
-    entryVote: { quorumAgreed: true, verified: false, voterCount: 5, requiredQuorum: 5 },
-  });
-  assert.equal(unverifiable.allow, false);
-  assert.deepEqual(unverifiable.reasonCodes, ['split_or_unverifiable_vote']);
+  // 2. Missing disposition -> DENY (never defaults to allow).
+  const noDisp = signedEntryVote();
+  delete noDisp.disposition;
+  const noDispRes = evaluateFrameEntryPolicy({ entryVote: noDisp, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(noDispRes.allow, false);
+  assert.ok(noDispRes.reasonCodes.includes('missing_vote_disposition'));
 
-  // Insufficient quorum -> DENY.
-  const lowQuorum = evaluateFrameEntryPolicy({
-    entryVote: { quorumAgreed: true, verified: true, voterCount: 4, requiredQuorum: 5 },
-  });
-  assert.equal(lowQuorum.allow, false);
-  assert.deepEqual(lowQuorum.reasonCodes, ['insufficient_quorum']);
+  // 3. Unknown disposition (e.g. defer) -> DENY.
+  const deferVote = signedEntryVote({ disposition: 'defer' });
+  const deferRes = evaluateFrameEntryPolicy({ entryVote: deferVote, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(deferRes.allow, false);
+  assert.ok(deferRes.reasonCodes.includes('unknown_vote_disposition'));
 
-  // Mismatched policy digest -> DENY.
-  const badDigest = evaluateFrameEntryPolicy({
-    entryVote: { quorumAgreed: true, verified: true, voterCount: 5, requiredQuorum: 5, policyDigest: '0'.repeat(64) },
-  });
-  assert.equal(badDigest.allow, false);
-  assert.deepEqual(badDigest.reasonCodes, ['policy_digest_mismatch']);
-
-  // ASK without human review first step -> DENY; with reviewer first step -> ASK allowed.
-  const askEngine = evaluateFrameEntryPolicy({
-    entryVote: { quorumAgreed: true, verified: true, voterCount: 5, requiredQuorum: 5, disposition: 'ask' },
-    first: { resumableBy: { role: 'engine' } },
-  });
-  assert.equal(askEngine.allow, false);
-  assert.deepEqual(askEngine.reasonCodes, ['ask_requires_human_step']);
-
-  const askReviewer = evaluateFrameEntryPolicy({
-    entryVote: { quorumAgreed: true, verified: true, voterCount: 5, requiredQuorum: 5, disposition: 'ask' },
-    first: { resumableBy: { role: 'reviewer' } },
-  });
-  assert.equal(askReviewer.allow, true);
-  assert.equal(askReviewer.disposition, 'ask');
-
-  // Verified 5-of-5 allow pins bundleVersion, policyDigest, and klineRef.
-  const ok = evaluateFrameEntryPolicy({
+  // 4. Forged caller booleans without cryptographic votes[] -> DENY.
+  const forged = evaluateFrameEntryPolicy({
     entryVote: {
       quorumAgreed: true,
       verified: true,
       voterCount: 5,
       requiredQuorum: 5,
       disposition: 'allow',
-      policyBundleVersion: bundle.bundleVersion,
-      policyDigest: bundle.policyDigest,
     },
+    voterKeys: TEST_VOTER_KEYS,
+  });
+  assert.equal(forged.allow, false);
+  assert.ok(forged.reasonCodes.includes('split_or_unverifiable_vote'));
+
+  // 5. Missing requiredQuorum still enforces 5-of-5 default quorum.
+  const fourKeys = Object.fromEntries(Object.entries(TEST_VOTER_KEYS).slice(0, 4));
+  const fourVote = createSignedEntryVote({ voterKeys: fourKeys, disposition: 'allow' });
+  delete fourVote.requiredQuorum;
+  const lowQuorumNoReq = evaluateFrameEntryPolicy({ entryVote: fourVote, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(lowQuorumNoReq.allow, false);
+  assert.ok(lowQuorumNoReq.reasonCodes.includes('insufficient_quorum'));
+
+  // 6. Caller trying to lower requiredQuorum below 5 -> DENY.
+  const lowered = createSignedEntryVote({ voterKeys: fourKeys, disposition: 'allow', requiredQuorum: 4 });
+  const loweredRes = evaluateFrameEntryPolicy({ entryVote: lowered, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(loweredRes.allow, false);
+  assert.ok(loweredRes.reasonCodes.includes('insufficient_quorum'));
+  assert.equal(DEFAULT_REQUIRED_QUORUM, 5);
+
+  // 7. Bad / tampered voter signature -> DENY.
+  const badSig = signedEntryVote();
+  badSig.votes[2] = { ...badSig.votes[2], signature: 'f'.repeat(64) };
+  const badSigRes = evaluateFrameEntryPolicy({ entryVote: badSig, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(badSigRes.allow, false);
+  assert.deepEqual(badSigRes.reasonCodes, ['split_or_unverifiable_vote']);
+
+  // 8. Split vote (4 allow, 1 deny, all validly signed) -> DENY.
+  const split = signedEntryVote();
+  const scalaPayload = { ...split.votes[2], verdict: 'deny' };
+  split.votes[2] = {
+    ...scalaPayload,
+    signature: signInstanceVerdict(TEST_VOTER_KEYS['scala-1'], scalaPayload),
+  };
+  const splitRes = evaluateFrameEntryPolicy({ entryVote: split, voterKeys: TEST_VOTER_KEYS });
+  assert.equal(splitRes.allow, false);
+  assert.deepEqual(splitRes.reasonCodes, ['split_or_unverifiable_vote']);
+
+  // 9. Mismatched policy digest -> DENY.
+  const badDigest = evaluateFrameEntryPolicy({
+    entryVote: signedEntryVote({ extra: { policyDigest: '0'.repeat(64) } }),
+    voterKeys: TEST_VOTER_KEYS,
+  });
+  assert.equal(badDigest.allow, false);
+  assert.deepEqual(badDigest.reasonCodes, ['policy_digest_mismatch']);
+
+  // 10. ASK without human review first step -> DENY; with reviewer first step -> ASK allowed.
+  const askEngine = evaluateFrameEntryPolicy({
+    entryVote: signedEntryVote({ disposition: 'ask' }),
+    first: { resumableBy: { role: 'engine' } },
+    voterKeys: TEST_VOTER_KEYS,
+  });
+  assert.equal(askEngine.allow, false);
+  assert.deepEqual(askEngine.reasonCodes, ['ask_requires_human_step']);
+
+  const askReviewer = evaluateFrameEntryPolicy({
+    entryVote: signedEntryVote({ disposition: 'ask' }),
+    first: { resumableBy: { role: 'reviewer' } },
+    voterKeys: TEST_VOTER_KEYS,
+  });
+  assert.equal(askReviewer.allow, true);
+  assert.equal(askReviewer.disposition, 'ask');
+
+  // 11. Cryptographically verified 5-of-5 allow pins bundleVersion, policyDigest, and klineRef.
+  const ok = evaluateFrameEntryPolicy({
+    entryVote: signedEntryVote({ disposition: 'allow' }),
     klineRef: 'kline-ifrs-42',
+    voterKeys: TEST_VOTER_KEYS,
   });
   assert.equal(ok.allow, true);
   assert.equal(ok.disposition, 'allow');
@@ -175,11 +238,27 @@ test('evaluateFrameEntryPolicy enforces fail-closed vote, quorum, digest, and as
   assert.equal(ok.policyReferences.klineRef, 'kline-ifrs-42');
 });
 
-test('POST /frames denies split vote with 403 + receipt and allows verified vote with pinned policyReferences', async () => {
+test('POST /frames denies missing/forged/split votes with 403 + receipt and allows signed 5-of-5 vote', async () => {
   const bundle = pinnedPolicyBundle();
   const assetId = await registerAsset();
 
-  // 1. Split vote is refused 403 and logged.
+  // 1. Omitted entryVote is refused 403 (fail-closed, no legacy bypass).
+  const omitted = await request(
+    'POST',
+    `${base}/frames`,
+    { authorization: `Bearer ${tokens.engine}`, 'content-type': 'application/json' },
+    {
+      documents: [{ assetId }],
+      preparer: alice.webId,
+      case: { delimiter: 'ifrs-policy-gate' },
+      first: { next: { engineId: 'cpp-1', templateId: 'machine-ifrs-sec01' } },
+    },
+  );
+  assert.equal(omitted.status, 403);
+  assert.equal(omitted.body.disposition, 'deny');
+  assert.deepEqual(omitted.body.reasonCodes, ['missing_entry_vote']);
+
+  // 2. Forged caller booleans without signed votes[] are refused 403 and logged.
   const refused = await request(
     'POST',
     `${base}/frames`,
@@ -190,17 +269,17 @@ test('POST /frames denies split vote with 403 + receipt and allows verified vote
       case: { delimiter: 'ifrs-policy-gate' },
       first: { next: { engineId: 'cpp-1', templateId: 'machine-ifrs-sec01' } },
       klineRef: 'kline-deny-1',
-      entryVote: { quorumAgreed: false, verified: true, voterCount: 5, requiredQuorum: 5 },
+      entryVote: { quorumAgreed: true, verified: true, voterCount: 5, requiredQuorum: 5, disposition: 'allow' },
     },
   );
   assert.equal(refused.status, 403);
   assert.equal(refused.body.disposition, 'deny');
-  assert.deepEqual(refused.body.reasonCodes, ['split_or_unverifiable_vote']);
+  assert.ok(refused.body.reasonCodes.includes('split_or_unverifiable_vote'));
   assert.equal(refused.body.policyReferences.policyDigest, bundle.policyDigest);
   assert.equal(refused.body.policyReferences.klineRef, 'kline-deny-1');
   assert.ok(refused.body.receipt);
 
-  // 2. Verified 5-of-5 vote builds the frame with pinned policyReferences on frame & history.
+  // 3. Cryptographically signed 5-of-5 vote builds the frame with pinned policyReferences on frame & history.
   const built = await request(
     'POST',
     `${base}/frames`,
@@ -211,15 +290,7 @@ test('POST /frames denies split vote with 403 + receipt and allows verified vote
       case: { delimiter: 'ifrs-policy-gate' },
       first: { next: { engineId: 'cpp-1', templateId: 'machine-ifrs-sec01' } },
       klineRef: 'kline-allow-1',
-      entryVote: {
-        quorumAgreed: true,
-        verified: true,
-        voterCount: 5,
-        requiredQuorum: 5,
-        disposition: 'allow',
-        policyBundleVersion: bundle.bundleVersion,
-        policyDigest: bundle.policyDigest,
-      },
+      entryVote: signedEntryVote({ voteId: 'vote-http-allow-1', disposition: 'allow' }),
     },
   );
   assert.equal(built.status, 201);

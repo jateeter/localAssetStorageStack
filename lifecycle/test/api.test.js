@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { TEST_VOTER_KEYS, signedEntryVote } from './support/entry-vote.js';
 import { createApp } from '../src/app.js';
 import { capabilityIssuer, serviceTokens, solidOidcVerifier } from '../src/identity.js';
 import { dpopProof } from '../src/jose.js';
@@ -35,7 +36,7 @@ test.before(async () => {
   capabilities = capabilityIssuer();
   receipts = receiptSigner();
   log = eventLog({ file: path.join(registryDir, 'events.jsonl') });
-  server = createApp({ tokens, podOrigin: 'https://assets-css.localhost:13443', registryFile, rolesFile, capabilities,
+  server = createApp({ tokens, voterKeys: TEST_VOTER_KEYS, podOrigin: 'https://assets-css.localhost:13443', registryFile, rolesFile, capabilities,
     pod: pod.client, receipts, log,
     verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -54,7 +55,10 @@ const call = async (method, p, who, body) => {
   else if (who?.capability) headers.authorization = 'Bearer ' + who.capability;
   else if (who?.headers && who.webId) Object.assign(headers, who.headers(method, base + p));
   else if (who?.headers) Object.assign(headers, who.headers);
-  const r = await fetch(base + p, { method, headers, body: body && JSON.stringify(body) });
+  const effectiveBody = method === 'POST' && p === '/frames' && body && body.entryVote === undefined
+    ? { ...body, entryVote: signedEntryVote() }
+    : body;
+  const r = await fetch(base + p, { method, headers, body: effectiveBody && JSON.stringify(effectiveBody) });
   return { status: r.status, body: await r.json() };
 };
 async function setup() {

@@ -6,6 +6,7 @@ import { engineLink } from './engines.js';
 import { inboxClient } from './inbox.js';
 import { accessClient } from './access.js';
 import { loadReviewRules } from './review-rules.js';
+import { loadVoterKeys } from './frame-policy.js';
 import { installProfileDispatcher } from './client-tls.js';
 import { applyRetention, historyRuns } from './retention.js';
 
@@ -88,8 +89,11 @@ try {
 } catch (e) { fail(e.message); }
 console.log(`retention: keep ${retention.keep || 'all'} run(s), ${retention.runs} recorded; ` +
   (retention.cutoff ? `pruned before ${retention.logCutoff}: ${JSON.stringify(retention.state)}, ${retention.log.removed} event line(s)` : 'nothing pruned'));
+let voterKeys;
+try { voterKeys = loadVoterKeys(process.env.ACS_VOTER_KEYS_FILE || ''); } catch (e) { fail(e.message); }
 const server = createApp({
   reviewRulesLoaded,
+  voterKeys,
   tokens,
   klines,
   store,

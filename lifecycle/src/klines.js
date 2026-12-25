@@ -139,7 +139,7 @@ export function mountKlines(ctx) {
       kline: observation.kline, klineKey: body.key, starter,
       continuesFrame: frameOf(k.continues), chainFrame: frameOf(k.chain) ?? null,
       fedByFrames: (Array.isArray(k.fedBy) ? k.fedBy : []).map(frameOf).filter(Boolean),
-      firings: 0, concurrences: []
+      firings: 0, concurrences: [], _klineObservation: true
     });
     d().klineFrames[dedupe] = f.frameId;
     d().klineIds[k.id] = f.frameId;

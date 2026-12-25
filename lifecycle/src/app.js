@@ -120,7 +120,10 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // The domains' review rules (review-rules.loadReviewRules; owner 2026-12-14,
   // localAssetStorageStack#8): loaded from REVIEW_RULES_DIR. Unset, every frame
   // is held to the baseline.
-  reviewRulesLoaded = { byDomain: new Map(), byDelimiter: new Map() } }) {
+  reviewRulesLoaded = { byDomain: new Map(), byDelimiter: new Map() },
+  // Cryptographic HMAC-SHA256 voter keys (Map<instanceUuid, Buffer> or hex object)
+  // used by evaluateFrameEntryPolicy to verify 5-of-5 CI#929 signatures on POST /frames.
+  voterKeys = null }) {
   engineCheck ||= link.configured ? (e, t) => link.carries(e, t) : async () => 'unchecked';
   const d = () => store.d;
   const receipt = (type, body) => {
@@ -316,7 +319,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   const lanes = mountLanes({ route, need, allow, d, commit: (e) => commit(e), receipt, actor, now, link, readPod, log });
   let klineApi = null;
   onRepin = mountFrames({
-    route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes, rules,
+    route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes, rules, voterKeys,
     verifyTemplate: (t) => (klineApi ? klineApi.verifyTemplate(t) : false),
     beforePin: (a) => (inboxes ? inboxes.link(a) : undefined),
     pod: { create: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.create(...a); },
