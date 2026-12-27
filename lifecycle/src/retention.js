@@ -22,6 +22,9 @@
 //    when that is earlier, so an open frame keeps its whole history. The log
 //    stays a verifiable chain: its first line becomes a checkpoint naming the
 //    seq and hash of the last line removed (integrity.js, verifyLog).
+// Asks (asks.js, #77): a decided ask decided before the cutoff goes, with its
+// receipt; a pending ask is never pruned, and the log keeps the line that
+// registered the oldest pending one.
 // An asset no frame ever named (a document registered and not yet framed) is
 // kept. A held receipt stays verifiable offline: /keys is never pruned.
 
@@ -57,7 +60,7 @@ export function cutoffOf(d, keep) {
 const entries = (o) => Object.entries(o || {});
 
 export function pruneState(d, cutoff) {
-  const counts = { frames: 0, assets: 0, receipts: 0, heads: 0, lanes: 0, klines: 0, findings: 0, dispositions: 0, inboxSeen: 0 };
+  const counts = { frames: 0, assets: 0, receipts: 0, heads: 0, lanes: 0, klines: 0, findings: 0, dispositions: 0, inboxSeen: 0, asks: 0 };
   if (!cutoff) return counts;
   const before = (t) => typeof t === 'string' && t < cutoff;
   const goneFrames = new Set();
@@ -87,6 +90,11 @@ export function pruneState(d, cutoff) {
   for (const [k, f] of entries(d.findings)) if (goneAssets.has(f.assetId)) { goneFindings.add(k); drop(d.findings, k, 'findings'); }
   for (const [k, x] of entries(d.dispositions)) if (goneAssets.has(x.assetId)) drop(d.dispositions, k, 'dispositions');
   for (const [k, s] of entries(d.inboxSeen)) if (goneFindings.has(s.findingId)) drop(d.inboxSeen, k, 'inboxSeen');
+  const goneAsks = new Set();
+  for (const [k, a] of entries(d.asks)) {
+    if (a.status !== 'pending' && before(a.decidedAt ?? a.registeredAt)) { goneAsks.add(k); drop(d.asks, k, 'asks'); }
+  }
+  for (const [k, r] of entries(d.receipts)) if (r.type === 'ask-decided' && goneAsks.has(r.askId)) drop(d.receipts, k, 'receipts');
   return counts;
 }
 
@@ -97,6 +105,9 @@ export function logCutoff(d, cutoff) {
   let at = cutoff;
   for (const f of Object.values(d.frames || {})) {
     if (f.status === 'open' && typeof f.createdAt === 'string' && f.createdAt < at) at = f.createdAt;
+  }
+  for (const a of Object.values(d.asks || {})) {
+    if (a.status === 'pending' && typeof a.registeredAt === 'string' && a.registeredAt < at) at = a.registeredAt;
   }
   return at;
 }

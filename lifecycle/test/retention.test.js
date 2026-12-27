@@ -64,7 +64,7 @@ test('closed and abandoned history before the cutoff goes, with what only it hel
   assert.deepEqual(Object.keys(d.findings), ['f2']);
   assert.deepEqual(Object.keys(d.dispositions), ['x2']);
   assert.deepEqual(Object.keys(d.inboxSeen), ['u2']);
-  assert.deepEqual(counts, { frames: 2, assets: 2, receipts: 2, heads: 1, lanes: 1, klines: 2, findings: 1, dispositions: 1, inboxSeen: 1 });
+  assert.deepEqual(counts, { frames: 2, assets: 2, receipts: 2, heads: 1, lanes: 1, klines: 2, findings: 1, dispositions: 1, inboxSeen: 1, asks: 0 });
   assert.deepEqual(pruneState(state(), null).frames, 0, 'no cutoff prunes nothing');
 });
 

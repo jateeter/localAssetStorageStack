@@ -136,7 +136,7 @@ The script then writes `runtime/registry.json`, this stack's own service file (n
 
 Every caller is one of three kinds of principal (ROADMAP phase 2):
 - **people**: `Authorization: DPoP <token>` plus a `DPoP` proof. The token must come from `assets-css`, be DPoP-bound (`cnf.jkt`), be fresh, and have `aud` including `solid`. The proof must be for this method and URL and is accepted once. The principal is the token's WebID, with roles (`author`, `reviewer`) from the role list. A body field naming a person (`reviewer`, `author`) is refused unless it names the caller.
-- **services**: `Authorization: Bearer <service token>`, each token at least 32 bytes. `registrar` registers assets, `engine` runs frames' steps (RealityEngine_Manager's instantiation component), `egress` is the A2A/MCP boundary recording GOV10's decisions, and `admin` manages roles and nothing else.
+- **services**: `Authorization: Bearer <service token>`, each token at least 32 bytes. `registrar` registers assets, `engine` runs frames' steps (RealityEngine_Manager's instantiation component), `egress` is the A2A/MCP boundary recording GOV10's decisions, `guardian` is RealityEngine_Manager's ACS Guardian registering asks, and `admin` manages roles and nothing else.
 - **agents**: `Authorization: Bearer <capability>`, an EdDSA JWT this service issues for one frame step (D8): returned once, with the engine side's resume (or by `POST /frames/:id/continuations/:k/capability` for a step a person resumed), and valid only for that frame and step. Agents have no WebID.
 
 Routes:
@@ -173,6 +173,13 @@ Routes:
   - Each record is committed to the event log (`egress.recorded`) before the call is answered. It follows the EGRESS-PROVENANCE-LOG contract 0.1.0 (RealityEngine_Machines `schemas/egress-log.schema.json`).
   - Per message: one permit or one hold, and a release only after a hold, once.
 - `GET /egress[?messageId=]`, `GET /egress/:id`, `POST /egress/:id/verify`: read the records and check a record's signature.
+- `POST /asks` (guardian): register an ACS ask for review (#77, RealityEngine_CI#1187).
+  - The body is `askId`, `hook`, `preparer` (a WebID or an agent id), `requestS256` (the SHA-256 of the RFC 8785 form of {hook, request, caller}), and optionally `reason` and `contentRef` (an https pointer to content in its pod). The call's content is never sent.
+  - An `askId` registers once (409).
+- `GET /asks[?status=pending|approved|denied]`, `GET /asks/:id` (guardian, or a person with the `reviewer` role): the asks, each decided one with its receipt.
+- `POST /asks/:id/decision` (a Solid-OIDC person with the `reviewer` role): `{decision: approve|deny, reason?}`.
+  - The approver is taken from the sign-in token; a body naming one is 403, and so is the preparer. A service token or an agent capability is 403. A second decision is 409.
+  - The answer carries an `ask-decided` receipt over {askId, requestS256, decision, approver, decidedAt}, verifiable offline with `GET /keys`. The Guardian admits the retried call only with an `approve` receipt whose askId and requestS256 match it.
 
 Every event the service commits is also written to stdout as one JSON line (`"kind": "lifecycle.event"`, the line as the log holds it), unless `LIFECYCLE_EVENT_LINES=off`.
 

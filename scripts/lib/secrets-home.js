@@ -18,7 +18,8 @@
 //
 // Holds accounts.json, css-seed.json and lifecycle-account.json
 // (scripts/accounts.js), and service.env: the lifecycle's ADMIN_TOKEN,
-// REGISTRAR_TOKEN, ENGINE_TOKEN and EGRESS_TOKEN. Directory 0700, files 0600.
+// REGISTRAR_TOKEN, ENGINE_TOKEN, EGRESS_TOKEN, STARTER_TOKEN and GUARDIAN_TOKEN.
+// Directory 0700, files 0600.
 // A token added after a home was made (EGRESS_TOKEN, 2026-11-28) is appended
 // to its service.env; the tokens already there are never rewritten.
 //
@@ -35,8 +36,9 @@ export const REPO = 'localAssetStorageStack';
 // and every token the lifecycle takes.
 export const MIGRATED_TOKEN_KEYS = ['ADMIN_TOKEN', 'REGISTRAR_TOKEN', 'ENGINE_TOKEN'];
 // STARTER_TOKEN, the shared starter key of K-line frames (RealityEngine_CI#972),
-// is appended to an existing home as EGRESS_TOKEN was.
-export const TOKEN_KEYS = [...MIGRATED_TOKEN_KEYS, 'EGRESS_TOKEN', 'STARTER_TOKEN'];
+// is appended to an existing home as EGRESS_TOKEN was, and so is GUARDIAN_TOKEN,
+// Manager's ACS Guardian's token for registering asks (#77).
+export const TOKEN_KEYS = [...MIGRATED_TOKEN_KEYS, 'EGRESS_TOKEN', 'STARTER_TOKEN', 'GUARDIAN_TOKEN'];
 
 export function secretsHome(env = process.env) {
   const base = env.RE_SECRETS_DIR
