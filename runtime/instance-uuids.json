@@ -1,0 +1,87 @@
+{
+  "instances": {
+    "docker/cpp-1": "01a11193-7d50-7770-9fe8-a15c70819e93",
+    "docker/cpp-1/pe": "01a2208a-392b-7172-8e10-192664f0aea7",
+    "docker/go-1": "01a23e18-2156-791a-8686-fd12e118f50a",
+    "docker/localai": "01a2207c-7da6-7c53-8f59-c8bba5c9e706",
+    "docker/lsp-1": "01a11193-7d7c-7ea4-b15f-910e8ce08049",
+    "docker/lsp-1/pe": "01a2208a-3959-7943-9902-c31c6df8e48a",
+    "docker/rust-1": "01a1d5cb-bfe9-7ffe-944e-3938b5c77e6f",
+    "docker/scala-1": "01a11193-7d25-7c94-a536-aa12b0880d9c",
+    "docker/scala-1/pe": "01a2208a-3901-771b-9387-77b005057e32",
+    "native/cpp-1": "01a10457-3119-7e40-8a9c-c9fec49a26c0",
+    "native/cpp-1/pe": "01a214a6-a64e-7209-ac47-f1f9c184b214",
+    "native/cpp-2": "01a10c3a-00f2-71ed-8fa6-e282cc0282bb",
+    "native/go-1": "01a20b16-0762-7cc5-a644-79b1c5ee4dd2",
+    "native/go-1/pe": "01a23ca7-7c95-7c39-9745-fbcd286daff9",
+    "native/localai": "01a2162c-9fde-7d7b-946c-1c993fd53967",
+    "native/lsp-1": "01a10457-39d2-759b-9d3d-d8e42011e8fd",
+    "native/lsp-1/pe": "01a214a6-b86a-7dac-8ea8-0ca27953bb17",
+    "native/lsp-2": "01a10c88-6908-70fb-9b5b-3a5f96de11d0",
+    "native/rust-1": "01a1d344-9572-7973-ae31-7468b40b45ea",
+    "native/rust-1/pe": "01a23ca7-5c46-77ed-96c1-69935540f008",
+    "native/rust-2": "01a23caa-329f-76f1-9614-2d58279ac3be",
+    "native/rust-2/pe": "01a23caa-32cc-7244-9b77-053005414cc3",
+    "native/scala-1": "01a10457-42cc-70f7-98dc-95e62c7d92e3",
+    "native/scala-1/pe": "01a214a6-caa3-756b-bfc7-c315c4adb4e3",
+    "native/scala-2": "01a10c89-2132-7b90-8585-56a2dfe5d08e",
+    "native/ts-1": "01a2a90e-81a6-7d98-862a-ea43ce4bf28a",
+    "sandbox/kline-restart/cpp": "01a21fa7-a9f6-77b1-a22b-adf389a31c19",
+    "sandbox/kline-restart/go": "01a2232c-ddf7-75ef-95a0-0c8bdaf454d2",
+    "sandbox/kline-restart/lsp": "01a21fa7-b761-7223-ae6f-f8b01f25f6df",
+    "sandbox/kline-restart/rust": "01a22325-4eda-7c4c-b16d-489135b8b8e7",
+    "sandbox/kline-restart/scala": "01a21fa7-c4a3-7470-9c1f-ca537fe406d8",
+    "sandbox/regression-cpp-1/cpp-1": "01a22a73-a36f-756b-bf78-6e3f19af9d9b",
+    "sandbox/regression-cpp/cpp-1": "01a22e6e-70c5-74f3-b185-bb858bc6a37e",
+    "sandbox/regression-go/cpp-1": "01a25c91-6e8a-724c-b2b4-66e779752960",
+    "sandbox/regression-lsp-1/lsp-1": "01a22a74-8aba-71dd-80a6-8d8402d19de6",
+    "sandbox/regression-lsp/cpp-1": "01a22e6f-04e9-7ba4-b9a3-7599dbb9fb03",
+    "sandbox/regression-rust/cpp-1": "01a25c90-ea5f-7b91-b627-8c8cbff04fec",
+    "sandbox/regression-scala-1/scala-1": "01a22a75-602c-7a87-85ea-92debf4e7ab7",
+    "sandbox/regression-scala/cpp-1": "01a22e6f-9a61-7c15-bae8-6da21c628a43",
+    "sandbox/snapshots-qdrant/cpp": "01a220f2-3b47-7df6-82a5-3eb4575a42eb",
+    "sandbox/snapshots-qdrant/go": "01a2246d-b082-7108-b01e-05aca84e0bbd",
+    "sandbox/snapshots-qdrant/lsp": "01a220f2-3d9d-7b72-8fbf-3f1a606e9afe",
+    "sandbox/snapshots-qdrant/rust": "01a2242a-621f-7ed1-a203-bfeb78f11280",
+    "sandbox/snapshots-qdrant/scala": "01a220f2-3eb7-7f84-b6e5-4dcd821d7a5e"
+  },
+  "leases": {
+    "01a10457-3119-7e40-8a9c-c9fec49a26c0": {
+      "at": 1798381513.8807712,
+      "owner": 86197
+    },
+    "01a10457-39d2-759b-9d3d-d8e42011e8fd": {
+      "at": 1798381516.63769,
+      "owner": 86197
+    },
+    "01a10457-42cc-70f7-98dc-95e62c7d92e3": {
+      "at": 1798381519.425156,
+      "owner": 86197
+    },
+    "01a20b16-0762-7cc5-a644-79b1c5ee4dd2": {
+      "at": 1798381531.1441941,
+      "owner": 88527
+    },
+    "01a214a6-a64e-7209-ac47-f1f9c184b214": {
+      "at": 1798381513.927796,
+      "owner": 86197
+    },
+    "01a214a6-b86a-7dac-8ea8-0ca27953bb17": {
+      "at": 1798381516.68355,
+      "owner": 86197
+    },
+    "01a214a6-caa3-756b-bfc7-c315c4adb4e3": {
+      "at": 1798381519.468968,
+      "owner": 86197
+    },
+    "01a2162c-9fde-7d7b-946c-1c993fd53967": {
+      "at": 1798381490.767034,
+      "owner": 86197
+    },
+    "01a23ca7-7c95-7c39-9745-fbcd286daff9": {
+      "at": 1798381531.182715,
+      "owner": 88527
+    }
+  },
+  "version": 1
+}

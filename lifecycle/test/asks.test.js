@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import https from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { createApp, Store } from '../src/app.js';
 import { capabilityIssuer, solidOidcVerifier } from '../src/identity.js';
 import { canonical, eventLog, receiptSigner, verifyLog, verifyReceipt } from '../src/integrity.js';
@@ -25,15 +27,21 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asks-'));
 const stateFile = path.join(dir, 'state.json');
 const logFile = path.join(dir, 'events.jsonl');
 const rolesFile = path.join(dir, 'roles.json');
+// The service under test serves TLS 1.3, as it does in the stack.
+const keyFile = path.join(dir, 'key.pem');
+const certFile = path.join(dir, 'cert.pem');
+execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1', '-nodes', '-sha384',
+  '-days', '1', '-subj', '/CN=lifecycle', '-addext', 'subjectAltName=DNS:lifecycle', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore' });
 let server, base, receipts, capabilities;
 
 const start = async () => {
   server = createApp({
     tokens, store: new Store(stateFile), receipts, log: eventLog({ file: logFile }), rolesFile, capabilities,
-    verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson })
+    verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }),
+    tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${server.address().port}`;
+  base = `https://127.0.0.1:${server.address().port}`;
 };
 const stop = () => new Promise((r) => server.close(r));
 test.before(async () => {
@@ -53,9 +61,19 @@ const call = async (method, p, who, body) => {
   if (typeof who === 'string') headers.authorization = `Bearer ${tokens[who]}`;
   else if (who?.webId) Object.assign(headers, who.headers(method, base + p));
   else if (who?.headers) Object.assign(headers, who.headers);
-  const r = await fetch(base + p, { method, headers, body: body && JSON.stringify(body) });
-  return { status: r.status, body: await r.json() };
+  return get(method, p, headers, body);
 };
+// Over TLS, verified against the test certificate.
+const get = (method, p, headers = {}, body) => new Promise((resolve, reject) => {
+  const req = https.request(base + p, { method, headers, servername: 'lifecycle', ca: fs.readFileSync(certFile) }, (res) => {
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) }));
+  });
+  req.on('error', reject);
+  if (body) req.write(JSON.stringify(body));
+  req.end();
+});
 const sha = (v) => crypto.createHash('sha256').update(canonical(v)).digest('hex');
 let n = 0;
 const newAsk = (over = {}) => {
@@ -81,7 +99,7 @@ test('a registration is checked: digest, id, no content, no stray fields', async
   assert.equal((await call('POST', '/asks', 'guardian', newAsk({ requestS256: 'nope' }))).status, 400);
   assert.equal((await call('POST', '/asks', 'guardian', newAsk({ askId: '../x' }))).status, 400);
   assert.equal((await call('POST', '/asks', 'guardian', newAsk({ preparer: '' }))).status, 400);
-  assert.equal((await call('POST', '/asks', 'guardian', newAsk({ contentRef: 'http://pod.example/x' }))).status, 400, 'contentRef is https');
+  assert.equal((await call('POST', '/asks', 'guardian', newAsk({ contentRef: 'ftp://pod.example/x' }))).status, 400, 'contentRef is https');
   assert.equal((await call('POST', '/asks', 'guardian', { ...newAsk(), request: { name: 'write' } })).status, 400, 'the content is never sent');
   assert.equal((await call('POST', '/asks', 'guardian', newAsk({ contentRef: `${CSS}pim/health/obs-1` }))).status, 201);
 });
@@ -142,7 +160,7 @@ test('the receipt binds {askId, requestS256, decision, approver, decidedAt} and 
   const r = decided.receipt;
   assert.equal(r.type, 'ask-decided');
   assert.deepEqual([r.askId, r.requestS256, r.decision, r.approver, r.decidedAt], [a.askId, a.requestS256, 'deny', bob.webId, decided.decidedAt]);
-  const keys = await (await fetch(`${base}/keys`)).json();
+  const keys = (await get('GET', '/keys')).body;
   assert.ok(verifyReceipt(r, keys), 'verifies offline');
   assert.ok(!verifyReceipt({ ...r, decision: 'approve' }, keys), 'a changed decision fails');
   assert.ok(!verifyReceipt({ ...r, requestS256: sha({ other: true }) }, keys), 'another request fails');
