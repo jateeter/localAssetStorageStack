@@ -18,13 +18,16 @@ const fail = (message) => { console.error(message); process.exit(1); };
 
 // Service tokens are for services only (ROADMAP phase 2): admin manages roles,
 // registrar registers assets, engine runs frames' steps, egress (the A2A/MCP
-// boundary) records GOV10's decisions. People sign in with
+// boundary) records GOV10's decisions, guardian (Manager's ACS Guardian)
+// registers asks for review. People sign in with
 // Solid-OIDC; agents carry capability tokens.
 const tokens = {
   admin: process.env.ADMIN_TOKEN,
   registrar: process.env.REGISTRAR_TOKEN,
   engine: process.env.ENGINE_TOKEN,
   egress: process.env.EGRESS_TOKEN,
+  // Manager's ACS Guardian registers asks for review (asks.js, #77).
+  guardian: process.env.GUARDIAN_TOKEN,
   // The shared starter key: an oracle PE starting K-line frames (RealityEngine_CI#972).
   starter: process.env.STARTER_TOKEN
 };

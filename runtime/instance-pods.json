@@ -1,0 +1,27 @@
+{
+  "01a10457-3119-7e40-8a9c-c9fec49a26c0": {
+    "name": "cpp-1",
+    "pod": "https://assets-css.localhost:13443/cpp-1/assets/",
+    "webId": "https://assets-css.localhost:13443/cpp-1/profile/card#me"
+  },
+  "01a20b16-0762-7cc5-a644-79b1c5ee4dd2": {
+    "name": "go-1",
+    "pod": "https://assets-css.localhost:13443/go-1/assets/",
+    "webId": "https://assets-css.localhost:13443/go-1/profile/card#me"
+  },
+  "01a10457-39d2-759b-9d3d-d8e42011e8fd": {
+    "name": "lsp-1",
+    "pod": "https://assets-css.localhost:13443/lsp-1/assets/",
+    "webId": "https://assets-css.localhost:13443/lsp-1/profile/card#me"
+  },
+  "01a1d344-9572-7973-ae31-7468b40b45ea": {
+    "name": "rust-1",
+    "pod": "https://assets-css.localhost:13443/rust-1/assets/",
+    "webId": "https://assets-css.localhost:13443/rust-1/profile/card#me"
+  },
+  "01a10457-42cc-70f7-98dc-95e62c7d92e3": {
+    "name": "scala-1",
+    "pod": "https://assets-css.localhost:13443/scala-1/assets/",
+    "webId": "https://assets-css.localhost:13443/scala-1/profile/card#me"
+  }
+}
