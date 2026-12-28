@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { thumbprint } from './jose.js';
+import { thumbprint, validatePublicJwk } from './jose.js';
 
 export class IntegrityError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -56,7 +56,7 @@ export function receiptSigner({ keyFile = '' } = {}) {
   const privateKey = loadOrCreateEd25519(keyFile);
   const jwk = crypto.createPublicKey(privateKey).export({ format: 'jwk' });
   const kid = thumbprint(jwk);
-  const publicJwk = { ...jwk, kid, alg: 'EdDSA', use: 'sig' };
+  const publicJwk = { ...jwk, kid, alg: 'Ed25519', use: 'sig' };
   return {
     kid,
     jwks: { keys: [publicJwk] },
@@ -85,6 +85,7 @@ export function verifyReceipt(receipt, jwks) {
   if (!key) return false;
   const { signature, ...unsigned } = receipt;
   try {
+    validatePublicJwk(key, { expectedAlg: 'Ed25519', requireAlg: true });
     const pub = crypto.createPublicKey({ key: { kty: key.kty, crv: key.crv, x: key.x }, format: 'jwk' });
     return crypto.verify(null, Buffer.from(canonical(unsigned)), pub, Buffer.from(signature, 'base64url'));
   } catch { return false; }
@@ -98,6 +99,7 @@ export function verifyDocument(doc, jwks) {
   if (!key) return false;
   const { proof: _p, ...unsigned } = doc;
   try {
+    validatePublicJwk(key, { expectedAlg: 'Ed25519', requireAlg: true });
     const pub = crypto.createPublicKey({ key: { kty: key.kty, crv: key.crv, x: key.x }, format: 'jwk' });
     return crypto.verify(null, Buffer.from(canonical(unsigned)), pub, Buffer.from(p.signature, 'base64url'));
   } catch { return false; }
