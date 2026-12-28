@@ -7,7 +7,7 @@
 // - services: registrar automation, the engine and the egress boundary, by a service token
 //   (>= 32 bytes), plus `admin`, which manages roles and nothing else;
 // - agents: the lifecycle service's agent principal, through a capability
-//   token (EdDSA JWT) that this service issues for one frame step (D8). No agent
+//   token (Ed25519 JWT) that this service issues for one frame step (D8, AAUTH-04). No agent
 //   has a WebID.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -56,7 +56,7 @@ export function solidOidcVerifier({ issuers, fetchJson = defaultFetchJson, now =
     const key = await issuerKey(issuer, at.header.kid);
     if (!key) deny('unknown signing key');
     let claims;
-    try { claims = verify(token, key).payload; } catch (e) { deny(e instanceof JoseError ? e.message : 'bad access token'); }
+    try { claims = verify(token, key, { requireJwkAlg: false }).payload; } catch (e) { deny(e instanceof JoseError ? e.message : 'bad access token'); }
     const t = now();
     if (typeof claims.exp !== 'number' || claims.exp + SKEW < t) deny('access token expired');
     const aud = [].concat(claims.aud || []);
@@ -74,7 +74,7 @@ export function solidOidcVerifier({ issuers, fetchJson = defaultFetchJson, now =
     try { proof = decode(dpop); } catch { deny('malformed DPoP proof'); }
     if (proof.header.typ !== 'dpop+jwt') deny('DPoP proof has the wrong typ');
     let p;
-    try { p = verify(dpop, proof.header.jwk).payload; } catch (e) { deny(`DPoP proof: ${e.message}`); }
+    try { p = verify(dpop, proof.header.jwk, { requireJwkAlg: false }).payload; } catch (e) { deny(`DPoP proof: ${e.message}`); }
     if (thumbprint(proof.header.jwk) !== jkt) deny('DPoP key does not match the token');
     if (p.htm !== method) deny('DPoP proof is for another method');
     if (p.htu !== htu(url)) deny('DPoP proof is for another URL');
@@ -159,15 +159,16 @@ export function capabilityIssuer({ keyFile = '', issuer = 'urn:realityengine:lif
   }
   const jwk = crypto.createPublicKey(privateKey).export({ format: 'jwk' });
   const kid = thumbprint(jwk);
+  const publicJwk = { ...jwk, kid, alg: 'Ed25519', use: 'sig' };
   return {
-    jwk: { ...jwk, kid, alg: 'EdDSA', use: 'sig' },
+    jwk: publicJwk,
     // A capability names one frame and the continuation whose step it is for
     // (`frm`, `knt`; ROADMAP phase 4).
     issue({ frameId, continuationId, scopes }) {
       const t = now();
       const scope = { scope: scopes.join(' ') };
       const target = { frm: frameId, knt: continuationId };
-      return sign({ alg: 'EdDSA', typ: 'JWT', kid }, {
+      return sign({ alg: 'Ed25519', typ: 'JWT', kid }, {
         iss: issuer, aud: issuer, sub: AGENT_PRINCIPAL, ...target, ...scope,
         iat: t, exp: t + ttl, jti: crypto.randomUUID()
       }, privateKey);
@@ -176,8 +177,8 @@ export function capabilityIssuer({ keyFile = '', issuer = 'urn:realityengine:lif
     check(token) {
       let c;
       try {
-        const { header, payload } = verify(token, jwk);
-        if (header.kid !== kid) throw new JoseError('unknown key');
+        const { header, payload } = verify(token, publicJwk, { allowedAlgs: ['Ed25519'], requireJwkAlg: true });
+        if (header.typ !== 'JWT' || header.kid !== kid) throw new JoseError('unknown key');
         c = payload;
       } catch { deny('invalid capability'); }
       if (c.iss !== issuer || c.aud !== issuer || c.sub !== AGENT_PRINCIPAL) deny('invalid capability');
@@ -186,9 +187,9 @@ export function capabilityIssuer({ keyFile = '', issuer = 'urn:realityengine:lif
     }
   };
 }
-// A capability token looks like an EdDSA JWT; anything else is a service token.
+// A capability token looks like an Ed25519 JWT; anything else is a service token.
 export const isCapability = (token) => {
-  try { return decode(token).header.alg === 'EdDSA'; } catch { return false; }
+  try { return decode(token).header.alg === 'Ed25519'; } catch { return false; }
 };
 
 // --- the service's own identity --------------------------------------------------
