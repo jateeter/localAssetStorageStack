@@ -399,7 +399,11 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         if (req.method === 'GET' && path === '/keys') return send(200, receipts.jwks);
         // AAuth Agent Provider discovery and JWKS (AAUTH-06, D1/D2): public
         // metadata over the TLS lane, carrying no private key material.
-        if (req.method === 'GET' && path === '/.well-known/aauth-agent.json') return send(200, aauth.metadata());
+        if (req.method === 'GET' && path === '/.well-known/aauth-agent.json') {
+          const meta = aauth.metadata();
+          if (!meta) return send(503, { error: 'AAuth provider issuer not configured (set AAUTH_PROVIDER_ISSUER)' });
+          return send(200, meta);
+        }
         if (req.method === 'GET' && path === '/.well-known/aauth-jwks.json') return send(200, aauth.jwks());
         // The workflow in aggregate, for Prometheus (metrics.js): it names no
         // frame, asset or person, so it needs no sign-in, as /health does not.

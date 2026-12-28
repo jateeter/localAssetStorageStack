@@ -109,7 +109,6 @@ const server = createApp({
   capabilities: capabilityIssuer({ keyFile: `${dataDir}/capability-key.pem` }),
   aauth: agentProvider({
     issuer: process.env.AAUTH_PROVIDER_ISSUER || '',
-    domain: process.env.AAUTH_PROVIDER_DOMAIN || process.env.RE_AAUTH_PROVIDER_DOMAIN || 'agents.realityengine.local',
     keyFile: `${dataDir}/aauth-provider-keys.json`
   }),
   identityStatus: () => identityState,
