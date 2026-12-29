@@ -22,9 +22,36 @@ export const POP_SKEW_SECONDS = 30;
 export const AGENT_TOKEN_TYP = 'aa-agent+jwt';
 export const POP_TOKEN_TYP = 'aauth-pop+jwt';
 
-const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
-const LOCAL_PART_RE = /^[A-Za-z0-9._-]+$/;
-const AAUTH_SUB_RE = /^aauth:([A-Za-z0-9._-]+)@([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)$/;
+// Agent identifier grammar per AAuth draft 00 §5.2 / §11.1.1 (matching the
+// AAUTH-03 community vectors): `aauth:<local>@<domain>` where `<local>` is
+// 1–255 chars `[A-Za-z0-9._-]` with optional `+<discriminator>` for sub-agents
+// and `<domain>` is lowercase LDH labels (1–63 chars, no leading/trailing `-`).
+const LABEL_SRC = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+const DOMAIN_RE = new RegExp(`^${LABEL_SRC}(?:\\.${LABEL_SRC})*$`);
+const LOCAL_PART_RE = /^[A-Za-z0-9._-]+(?:\+[A-Za-z0-9._-]+)?$/;
+export const MAX_AGENT_LOCAL_LENGTH = 255;
+
+export function parseAgentIdentifier(value) {
+  if (typeof value !== 'string' || !value.startsWith('aauth:')) return null;
+  const rest = value.slice('aauth:'.length);
+  const at = rest.lastIndexOf('@');
+  if (at <= 0 || at === rest.length - 1) return null;
+  const local = rest.slice(0, at);
+  const domain = rest.slice(at + 1);
+  if (local.length > MAX_AGENT_LOCAL_LENGTH) return null;
+  if (!LOCAL_PART_RE.test(local) || !DOMAIN_RE.test(domain)) return null;
+  const plus = local.indexOf('+');
+  return {
+    local,
+    name: plus === -1 ? local : local.slice(0, plus),
+    discriminator: plus === -1 ? null : local.slice(plus + 1),
+    domain
+  };
+}
+
+export function isValidAgentIdentifier(value) {
+  return parseAgentIdentifier(value) !== null;
+}
 
 export class AAuthError extends Error {
   constructor(status, message) {
@@ -62,15 +89,15 @@ function normalizeAgentSubject(agent, agentDomain) {
   }
   const raw = agent.trim();
   if (raw.startsWith('aauth:')) {
-    const m = AAUTH_SUB_RE.exec(raw);
-    if (!m) throw new AAuthError(400, 'agent identifier must match aauth:<local>@<domain>');
-    if (m[2] !== agentDomain) {
-      throw new AAuthError(403, `agent domain ${m[2]} does not match provider domain ${agentDomain}`);
+    const parsed = parseAgentIdentifier(raw);
+    if (!parsed) throw new AAuthError(400, 'agent identifier must match aauth:<local>@<domain>');
+    if (parsed.domain !== agentDomain) {
+      throw new AAuthError(403, `agent domain ${parsed.domain} does not match provider domain ${agentDomain}`);
     }
     return raw;
   }
-  if (!LOCAL_PART_RE.test(raw)) {
-    throw new AAuthError(400, 'agent local name contains invalid characters');
+  if (raw.length > MAX_AGENT_LOCAL_LENGTH || !LOCAL_PART_RE.test(raw)) {
+    throw new AAuthError(400, 'agent local name contains invalid characters or exceeds 255 characters');
   }
   return `aauth:${raw}@${agentDomain}`;
 }
@@ -359,7 +386,7 @@ export function agentProvider({
     if (payload.iss !== resolvedIssuer) {
       throw new AAuthError(401, 'agent token iss mismatch');
     }
-    if (typeof payload.sub !== 'string' || !AAUTH_SUB_RE.test(payload.sub)) {
+    if (!isValidAgentIdentifier(payload.sub)) {
       throw new AAuthError(401, 'agent token sub invalid');
     }
     if (typeof payload.jti !== 'string' || !payload.jti.trim()) {
@@ -390,7 +417,7 @@ export function agentProvider({
       throw new AAuthError(401, 'agent token cnf.jwk kid mismatch');
     }
     if (payload.parent_agent !== undefined) {
-      if (typeof payload.parent_agent !== 'string' || !AAUTH_SUB_RE.test(payload.parent_agent)) {
+      if (!isValidAgentIdentifier(payload.parent_agent)) {
         throw new AAuthError(401, 'agent token parent_agent invalid');
       }
       if (payload.parent_agent === payload.sub) {

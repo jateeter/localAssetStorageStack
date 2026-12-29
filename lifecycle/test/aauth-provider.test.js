@@ -14,7 +14,9 @@ import {
   DEFAULT_AGENT_DOMAIN,
   MAX_TOKEN_TTL_SECONDS,
   agentProvider,
-  createPopJwt
+  createPopJwt,
+  isValidAgentIdentifier,
+  parseAgentIdentifier
 } from '../src/aauth-provider.js';
 import { createAauthEnrollServer, createApp, Store } from '../src/app.js';
 import { installProfileDispatcher } from '../src/client-tls.js';
@@ -445,8 +447,23 @@ test('AAUTH-08: depth-1 sub-agent tokens require distinct key, bound TTL, and re
   const cloneKey = makeAgentKeypair();
   const grandChildKey = makeAgentKeypair();
   const parentSub = `aauth:parent-agent@${DEFAULT_AGENT_DOMAIN}`;
-  const cloneSub = `aauth:clone-agent-1@${DEFAULT_AGENT_DOMAIN}`;
-  const grandChildSub = `aauth:clone-agent-2@${DEFAULT_AGENT_DOMAIN}`;
+  const cloneSub = `aauth:parent-agent+clone1@${DEFAULT_AGENT_DOMAIN}`;
+  const grandChildSub = `aauth:parent-agent+clone2@${DEFAULT_AGENT_DOMAIN}`;
+
+  // Draft-00 §5.2 / §11.1.1 identifier grammar (sub-agent +discriminator, LDH labels, 255-char cap)
+  assert.deepEqual(parseAgentIdentifier(cloneSub), {
+    local: 'parent-agent+clone1',
+    name: 'parent-agent',
+    discriminator: 'clone1',
+    domain: DEFAULT_AGENT_DOMAIN
+  });
+  assert.equal(isValidAgentIdentifier(`aauth:${'a'.repeat(255)}@agent.example`), true);
+  assert.equal(isValidAgentIdentifier(`aauth:${'a'.repeat(256)}@agent.example`), false);
+  assert.equal(isValidAgentIdentifier('aauth:+worker@agent.example'), false);
+  assert.equal(isValidAgentIdentifier('aauth:assistant+@agent.example'), false);
+  assert.equal(isValidAgentIdentifier('aauth:agent@Agent.Example'), false);
+  assert.equal(isValidAgentIdentifier('aauth:agent@-agent.example'), false);
+  assert.equal(isValidAgentIdentifier('aauth:agent@agent..example'), false);
 
   try {
     // Mint parent token with 1200 s TTL
