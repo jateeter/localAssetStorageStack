@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { createApp, Store } from './app.js';
+import { createAauthEnrollServer, createApp, Store } from './app.js';
 import { MIN_SERVICE_TOKEN, capabilityIssuer, serviceIdentity, solidOidcVerifier } from './identity.js';
 import { agentProvider } from './aauth-provider.js';
 import { IntegrityError, eventLog, podClient, receiptSigner } from './integrity.js';
@@ -95,6 +95,19 @@ console.log(`retention: keep ${retention.keep || 'all'} run(s), ${retention.runs
   (retention.cutoff ? `pruned before ${retention.logCutoff}: ${JSON.stringify(retention.state)}, ${retention.log.removed} event line(s)` : 'nothing pruned'));
 let voterKeys;
 try { voterKeys = loadVoterKeys(process.env.ACS_VOTER_KEYS_FILE || ''); } catch (e) { fail(e.message); }
+const caFile = process.env.NODE_EXTRA_CA_CERTS || '';
+const tlsKey = fs.readFileSync(keyFile);
+const tlsCert = fs.readFileSync(certFile);
+const tlsCa = caFile && fs.existsSync(caFile) ? fs.readFileSync(caFile) : null;
+const aauth = agentProvider({
+  issuer: process.env.AAUTH_PROVIDER_ISSUER || '',
+  tokenEndpoint: process.env.AAUTH_TOKEN_ENDPOINT || '',
+  agentDomain: process.env.AAUTH_PROVIDER_DOMAIN || process.env.RE_AAUTH_PROVIDER_DOMAIN || 'agents.realityengine.local',
+  keyFile: `${dataDir}/aauth-provider-keys.json`
+});
+const log = eventLog({ file: logFile });
+const eventOut = process.env.LIFECYCLE_EVENT_LINES === 'off' ? null
+  : (line) => process.stdout.write(`${JSON.stringify({ kind: 'lifecycle.event', ...line })}\n`);
 const server = createApp({
   reviewRulesLoaded,
   voterKeys,
@@ -103,14 +116,11 @@ const server = createApp({
   store,
   podOrigin: cssOrigin,
   registryFile: process.env.REGISTRY_FILE || '',
-  tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) },
+  tls: { key: tlsKey, cert: tlsCert },
   verifyPerson: solidOidcVerifier({ issuers: [`${cssOrigin}/`] }),
   rolesFile: process.env.ROLES_FILE || '',
   capabilities: capabilityIssuer({ keyFile: `${dataDir}/capability-key.pem` }),
-  aauth: agentProvider({
-    issuer: process.env.AAUTH_PROVIDER_ISSUER || '',
-    keyFile: `${dataDir}/aauth-provider-keys.json`
-  }),
+  aauth,
   identityStatus: () => identityState,
   // Pod reads and writes go through the service's own DPoP identity; until it
   // is provisioned, they answer 503 rather than fail opaquely.
@@ -138,11 +148,10 @@ const server = createApp({
     }
   }),
   receipts: receiptSigner({ keyFile: `${dataDir}/receipt-key.pem` }),
-  log: eventLog({ file: logFile }),
+  log,
   // Each event line on stdout too, for Loki (ROADMAP phase 10): RealityEngine_CI's
   // Promtail reads this container's log. LIFECYCLE_EVENT_LINES=off keeps them out.
-  eventOut: process.env.LIFECYCLE_EVENT_LINES === 'off' ? null
-    : (line) => process.stdout.write(`${JSON.stringify({ kind: 'lifecycle.event', ...line })}\n`),
+  eventOut,
   // The engines, through the RealityEngine instance registry when one is
   // configured (ROADMAP phase 11 supplies it): continuation rule 7 and frame
   // lanes (phase 6). Unconfigured, rule 7 answers 'unchecked' and lanes are
@@ -153,6 +162,19 @@ const server = createApp({
   })
 });
 server.listen(Number(process.env.PORT || 8443), '0.0.0.0');
+
+// Strict-mTLS AAuth enrollment listener (AAUTH-07/08): requires a lane CA
+// client certificate at the TLS 1.3 handshake layer.
+const aauthEnrollPort = Number(process.env.AAUTH_ENROLL_PORT || 8444);
+if (tlsCa && aauthEnrollPort > 0) {
+  const enrollServer = createAauthEnrollServer({
+    aauth,
+    tls: { key: tlsKey, cert: tlsCert, ca: tlsCa },
+    log,
+    eventOut
+  });
+  enrollServer.listen(aauthEnrollPort, '0.0.0.0');
+}
 
 // Provision the service identity, retrying while assets-css comes up. /health
 // reports it; phase 3's pod reads need it.

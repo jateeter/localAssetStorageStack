@@ -175,6 +175,7 @@ fs.mkdirSync(registryDir, { recursive: true });
 fs.rmSync(destination, { force: true });
 
 const lifecyclePort = await allocatePort();
+const aauthEnrollPort = await allocatePort();
 execFileSync('docker', ['compose', 'up', '-d', '--build', '--wait'], {
   cwd: root,
   stdio: 'inherit',
@@ -183,8 +184,10 @@ execFileSync('docker', ['compose', 'up', '-d', '--build', '--wait'], {
   env: {
     ...composeEnv,
     LIFECYCLE_HOST_PORT: String(lifecyclePort),
+    LIFECYCLE_ENROLL_HOST_PORT: String(aauthEnrollPort),
     LIFECYCLE_RUN_ID: `run-${new Date().toISOString()}`,
-    AAUTH_PROVIDER_ISSUER: composeEnv.AAUTH_PROVIDER_ISSUER || `https://localhost:${lifecyclePort}`
+    AAUTH_PROVIDER_ISSUER: composeEnv.AAUTH_PROVIDER_ISSUER || `https://localhost:${lifecyclePort}`,
+    AAUTH_TOKEN_ENDPOINT: composeEnv.AAUTH_TOKEN_ENDPOINT || `https://localhost:${aauthEnrollPort}/aauth/token`
   }
 });
 
@@ -199,7 +202,8 @@ const registry = {
   services: {
     'assets-css': { internalUrl: services['assets-css'].url, externalUrl: services['assets-css'].url },
     'assets-dokieli': { internalUrl: services['assets-dokieli'].url, externalUrl: services['assets-dokieli'].url },
-    lifecycle: { internalUrl: services.lifecycle.internalUrl, externalUrl: `https://localhost:${port}/` }
+    lifecycle: { internalUrl: services.lifecycle.internalUrl, externalUrl: `https://localhost:${port}/` },
+    'aauth-enroll': { internalUrl: 'https://lifecycle:8444/aauth/token', externalUrl: `https://localhost:${aauthEnrollPort}/aauth/token` }
   }
 };
 const temporary = `${destination}.tmp`;

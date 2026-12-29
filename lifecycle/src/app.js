@@ -15,7 +15,7 @@ import { mountLibrary, sigalgsOf } from './library.js';
 import { mountAsks } from './asks.js';
 import { IntegrityError, eventLog, receiptSigner, verifyReceipt } from './integrity.js';
 import { AuthError, capabilityIssuer, isCapability, roleList, serviceTokens, solidOidcVerifier } from './identity.js';
-import { agentProvider } from './aauth-provider.js';
+import { AAuthError, agentProvider } from './aauth-provider.js';
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const id = (p) => `${p}-${crypto.randomUUID()}`;
@@ -31,7 +31,16 @@ export const TLS_PROFILE = {
 };
 // The signature schemes come from this service's asset library
 // (library/transport-profile/signature-algorithms.json; owner, 2026-12-14).
-export const tlsServerOptions = ({ key, cert }) => ({ ...TLS_PROFILE, sigalgs: sigalgsOf(), key, cert });
+// When `requestCert` is true (strict mTLS enrollment listener, AAUTH-07), Node's
+// default certificate verification stays enabled so untrusted or missing client
+// certificates are rejected at the TLS 1.3 handshake layer.
+export const tlsServerOptions = ({ key, cert, ca = null, crl = null, requestCert = false }) => ({
+  ...TLS_PROFILE,
+  sigalgs: sigalgsOf(),
+  key,
+  cert,
+  ...(requestCert ? { ca, ...(crl ? { crl } : {}), requestCert: true } : {})
+});
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -405,6 +414,58 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
           return send(200, meta);
         }
         if (req.method === 'GET' && path === '/.well-known/aauth-jwks.json') return send(200, aauth.jwks());
+        // AAuth Agent Provider token enrollment (AAUTH-07/08, D1–D4):
+        // authenticates enrolling agents via the lane mTLS client certificate
+        // (verified against the install CA) plus Ed25519 proof-of-possession,
+        // never via a Bearer service token.
+        if (req.method === 'POST' && path === '/aauth/token') {
+          if (!req.socket?.authorized) {
+            throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
+          }
+          const peerCert = typeof req.socket.getPeerCertificate === 'function'
+            ? req.socket.getPeerCertificate()
+            : null;
+          if (!peerCert || !Object.keys(peerCert).length) {
+            throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
+          }
+          const raw = Buffer.concat(chunks);
+          let body = {};
+          if (chunks.length) {
+            try { body = JSON.parse(raw.toString()); } catch { throw new HttpError(400, 'invalid JSON'); }
+          }
+          need(body && typeof body === 'object' && !Array.isArray(body), 400, 'JSON object required');
+          const parentToken = body.parentToken ?? req.headers['x-aauth-parent-token'] ?? null;
+          const issued = aauth.issueAgentToken({
+            agent: body.agent,
+            jwk: body.jwk,
+            pop: body.pop,
+            ttlSeconds: body.ttlSeconds,
+            parentToken
+          });
+          // Audit issuance without ever logging raw tokens or private keys.
+          const ev = log.append({
+            type: 'aauth.token.issued',
+            sub: issued.sub,
+            ...(issued.parent_agent ? { parentAgent: issued.parent_agent } : {}),
+            jti: issued.jti,
+            kid: issued.kid,
+            cnfKid: issued.cnf_kid,
+            peerCn: peerCert.subject?.CN || null,
+            iat: issued.iat,
+            exp: issued.exp
+          });
+          eventOut?.(ev);
+          return send(200, {
+            token: issued.token,
+            token_type: issued.token_type,
+            expires_in: issued.expires_in,
+            sub: issued.sub,
+            ...(issued.parent_agent ? { parent_agent: issued.parent_agent } : {}),
+            jti: issued.jti,
+            iat: issued.iat,
+            exp: issued.exp
+          });
+        }
         // The workflow in aggregate, for Prometheus (metrics.js): it names no
         // frame, asset or person, so it needs no sign-in, as /health does not.
         if (req.method === 'GET' && path === '/metrics') {
@@ -449,7 +510,9 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         }
         throw new HttpError(404, 'not found');
       } catch (e) {
-        if (e instanceof HttpError || e instanceof AuthError || e instanceof IntegrityError) return send(e.status, { error: e.message });
+        if (e instanceof HttpError || e instanceof AuthError || e instanceof IntegrityError || e instanceof AAuthError) {
+          return send(e.status, { error: e.message });
+        }
         console.error(e);
         send(500, { error: 'internal error' });
       }
@@ -464,4 +527,92 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   server.on('close', () => { inboxes?.stop(); klineApi?.stop(); });
   server.klines = klineApi;
   return server;
+}
+
+// Strict-mTLS AAuth Agent Provider enrollment listener (AAUTH-07/08).
+// Enforces lane client-certificate verification at the TLS 1.3 handshake layer
+// (`requestCert: true` with Node's default strict certificate verification) so
+// browser/Solid-OIDC traffic on the main lifecycle port stays unaffected while
+// POST /aauth/token requires a lane-CA-verified peer certificate plus PoP.
+export function createAauthEnrollServer({ aauth, tls, log = eventLog(), eventOut = null }) {
+  if (!aauth) throw new Error('createAauthEnrollServer requires aauth provider');
+  if (!tls?.key || !tls?.cert || !tls?.ca) {
+    throw new Error('createAauthEnrollServer requires tls { key, cert, ca }');
+  }
+  const handler = (req, res) => {
+    const send = (s, o) => {
+      const b = JSON.stringify(o);
+      res.writeHead(s, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b) });
+      res.end(b);
+    };
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 1e6) { send(413, { error: 'too large' }); req.destroy(); } else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        const requestUrl = new URL(req.url, 'https://lifecycle');
+        if (req.method !== 'POST' || requestUrl.pathname !== '/aauth/token') {
+          throw new HttpError(404, 'not found');
+        }
+        if (!req.socket?.authorized) {
+          throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
+        }
+        const peerCert = typeof req.socket.getPeerCertificate === 'function'
+          ? req.socket.getPeerCertificate()
+          : null;
+        if (!peerCert || !Object.keys(peerCert).length) {
+          throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
+        }
+        const raw = Buffer.concat(chunks);
+        let body = {};
+        if (chunks.length) {
+          try { body = JSON.parse(raw.toString()); } catch { throw new HttpError(400, 'invalid JSON'); }
+        }
+        need(body && typeof body === 'object' && !Array.isArray(body), 400, 'JSON object required');
+        const parentToken = body.parentToken ?? req.headers['x-aauth-parent-token'] ?? null;
+        const issued = aauth.issueAgentToken({
+          agent: body.agent,
+          jwk: body.jwk,
+          pop: body.pop,
+          ttlSeconds: body.ttlSeconds,
+          parentToken
+        });
+        const ev = log.append({
+          type: 'aauth.token.issued',
+          sub: issued.sub,
+          ...(issued.parent_agent ? { parentAgent: issued.parent_agent } : {}),
+          jti: issued.jti,
+          kid: issued.kid,
+          cnfKid: issued.cnf_kid,
+          peerCn: peerCert.subject?.CN || null,
+          iat: issued.iat,
+          exp: issued.exp
+        });
+        eventOut?.(ev);
+        return send(200, {
+          token: issued.token,
+          token_type: issued.token_type,
+          expires_in: issued.expires_in,
+          sub: issued.sub,
+          ...(issued.parent_agent ? { parent_agent: issued.parent_agent } : {}),
+          jti: issued.jti,
+          iat: issued.iat,
+          exp: issued.exp
+        });
+      } catch (e) {
+        if (e instanceof HttpError || e instanceof AuthError || e instanceof IntegrityError || e instanceof AAuthError) {
+          return send(e.status, { error: e.message });
+        }
+        console.error(e);
+        return send(500, { error: 'internal error' });
+      }
+    });
+  };
+  return https.createServer(
+    tlsServerOptions({ key: tls.key, cert: tls.cert, ca: tls.ca, crl: tls.crl || null, requestCert: true }),
+    handler
+  );
 }
