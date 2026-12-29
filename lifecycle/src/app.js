@@ -139,9 +139,13 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // AAuth Agent Provider (AAUTH-06/07/08, D1/D2): discovery metadata, Ed25519
   // JWKS, key rotation with overlap window, and mTLS token issuance.
   aauth = agentProvider(),
-  // AAuth Resource Role (AAUTH-11): RFC 9421 + Signature-Key (jwt) request
-  // verifier, 401 challenge headers, and /.well-known/aauth-resource.json.
-  aauthRes = null }) {
+  // AAuth Resource Role (AAUTH-11/12): RFC 9421 + Signature-Key (jwt) request
+  // verifier, key-bound AAuth-Access session tokens, 401 challenge headers, and
+  // /.well-known/aauth-resource.json.
+  aauthRes = null,
+  // D5 (AAUTH-12): legacy D8 Bearer step capability is retired by default.
+  // Explicit opt-in only during Phase C migration; certification runs with false.
+  allowLegacyBearerCapability = process.env.AAUTH_ALLOW_LEGACY_BEARER_CAPABILITY === 'true' }) {
   const resource = aauthRes || aauthResource({ aauthProvider: aauth });
   engineCheck ||= link.configured ? (e, t) => link.carries(e, t) : async () => 'unchecked';
   const d = () => store.d;
@@ -195,7 +199,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // { kind: 'person', webId, roles } or { kind: 'agent', roles, aauth?, capability? }.
   const authenticate = async (req, path, rawBody) => {
     const hasAauthSig = Boolean(
-      req.headers['signature-key'] || req.headers['signature-input'] || req.headers.signature
+      req.headers['aauth-access'] || req.headers['signature-key'] || req.headers['signature-input'] || req.headers.signature
     );
     if (hasAauthSig) {
       // Lifecycle is TLS-only on the lane; the derived scheme is not covered by
@@ -208,7 +212,12 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         headers: req.headers,
         body: rawBody
       });
-      return { kind: 'agent', roles: ['agent'], aauth: verified };
+      return {
+        kind: 'agent',
+        roles: ['agent'],
+        aauth: verified,
+        ...(verified.capability ? { capability: verified.capability } : {})
+      };
     }
     const h = req.headers.authorization || '';
     if (h.startsWith('DPoP ')) {
@@ -223,7 +232,16 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         requiredInput: ['@method', '@authority', '@path', 'signature-key']
       });
     }
-    if (isCapability(t)) return { kind: 'agent', roles: ['agent'], capability: capabilities.check(t) };
+    if (isCapability(t)) {
+      if (!allowLegacyBearerCapability) {
+        throw new AAuthResourceError(
+          'invalid_input',
+          'legacy Bearer step capability is disabled (D5; use AAuth signed requests)',
+          { requiredInput: ['@method', '@authority', '@path', 'signature-key'] }
+        );
+      }
+      return { kind: 'agent', roles: ['agent'], capability: capabilities.check(t) };
+    }
     const instance = starterInstance(t);
     if (instance) return { kind: 'service', roles: ['starter'], instance };
     const role = serviceRole(t);
@@ -372,7 +390,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   const lanes = mountLanes({ route, need, allow, d, commit: (e) => commit(e), receipt, actor, now, link, readPod, log });
   let klineApi = null;
   onRepin = mountFrames({
-    route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes, rules, voterKeys,
+    route, need, allow, d, commit: (e) => commit(e), receipt, asset, readPod, actor, engineCheck, now, id, sha256, log, capabilities, lanes, rules, voterKeys, resource,
     verifyTemplate: (t) => (klineApi ? klineApi.verifyTemplate(t) : false),
     beforePin: (a) => (inboxes ? inboxes.link(a) : undefined),
     pod: { create: (...a) => { need(pod, 503, 'the service cannot write pods (no service identity)'); return pod.create(...a); },
@@ -406,10 +424,11 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     ? (principal.aauth
       ? {
           kind: 'agent',
-          auth: 'aauth',
+          auth: principal.aauth.mode || 'aauth',
           sub: principal.aauth.sub,
           iss: principal.aauth.iss,
           ...(principal.aauth.parentAgent ? { parent_agent: principal.aauth.parentAgent } : {}),
+          ...(principal.capability ? { frame: principal.capability.frm, continuation: principal.capability.knt, scope: principal.capability.scope } : {}),
           jti: principal.aauth.jti,
           cnf_kid: principal.aauth.cnfKid
         }
@@ -501,7 +520,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
             // Changes run one at a time: a pod read sits between a change's
             // checks and its commit, and two interleaved there could both pass.
             const run = () => fn({ params: match.groups || {}, body, principal, query, raw, contentType: req.headers['content-type'] });
-            const [s, o] = req.method === 'GET' ? await run() : await serial(async () => {
+            const [s, o, routeHeaders = {}] = req.method === 'GET' ? await run() : await serial(async () => {
               touched = new Set();
               try {
                 const out = await run();
@@ -512,11 +531,15 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
                 return out;
               } finally { touched = null; }
             });
+            const extraHeaders = {
+              ...(principal.issuedAccessToken ? { 'aauth-access': principal.issuedAccessToken } : {}),
+              ...routeHeaders
+            };
             if (o instanceof Raw) {
-              res.writeHead(s, { 'content-type': o.contentType, 'content-length': o.bytes.length, ...(o.etag ? { etag: o.etag } : {}) });
+              res.writeHead(s, { 'content-type': o.contentType, 'content-length': o.bytes.length, ...(o.etag ? { etag: o.etag } : {}), ...extraHeaders });
               return res.end(o.bytes);
             }
-            return send(s, o);
+            return send(s, o, extraHeaders);
           }
         }
         throw new HttpError(404, 'not found');

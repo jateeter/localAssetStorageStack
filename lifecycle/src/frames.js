@@ -39,6 +39,7 @@ const OPEN = (status) => status === 'captured' || status === 'parked';
 
 import { AGENT_SCOPE_CEILING, BASELINE, NON_REVIEW_ROLES, judgedUnder } from './review-rules.js';
 import { evaluateFrameEntryPolicy, pinnedPolicyBundle } from './frame-policy.js';
+import { isValidAgentIdentifier } from './aauth-provider.js';
 
 export class Raw {
   constructor(bytes, contentType, etag) { this.bytes = bytes; this.contentType = contentType; this.etag = etag; }
@@ -82,10 +83,39 @@ export function mountFrames(ctx) {
   };
   const pins = (f) => f.documents.map(({ assetId, revision, sha256, etag }) => ({ assetId, revision, sha256, etag }));
   const primaryPin = (f) => ({ revision: f.documents[0].revision, sha256: f.documents[0].sha256 });
+  // Resource-managed mode (AAUTH-12, AAUTH_PROFILE §5.3): if a verified AAuth
+  // agent without an existing AAuth-Access session token holds an active step
+  // grant on frame `fid`, mint a key-bound `aa-access+jwt` bound to its verified
+  // `cnf.jwk` and attach it so app.js emits `AAuth-Access` on the response.
+  const bindAauthStepSession = (principal, f) => {
+    if (!principal.aauth || principal.capability || !ctx.resource) return;
+    if (!f || f.status !== 'open') return;
+    const c = currentOf(f);
+    if (!c || c.status !== 'resumed' || !c.aauthAgentSub || c.aauthAgentSub !== principal.aauth.sub) return;
+    const issued = ctx.resource.issueAccessToken({
+      sub: principal.aauth.sub,
+      parentAgent: principal.aauth.parentAgent,
+      cnfJwk: principal.aauth.cnfJwk,
+      frameId: f.frameId,
+      continuationId: c.continuationId,
+      scopes: c.scopes,
+      agentExp: principal.aauth.exp
+    });
+    principal.capability = {
+      sub: principal.aauth.sub,
+      frm: f.frameId,
+      knt: c.continuationId,
+      scope: c.scopes.join(' ')
+    };
+    principal.issuedAccessToken = issued.token;
+  };
   // An agent reaches only its own frame, and only for the step it was given.
   const agentFrame = (principal, fid, scope) => {
     if (principal.kind !== 'agent') return false;
-    need(principal.capability, 403, 'AAuth agents reach frames through a capability (AAUTH-12)');
+    if (principal.aauth && !principal.capability) {
+      bindAauthStepSession(principal, d().frames[fid]);
+    }
+    need(principal.capability, 403, 'AAuth agents reach frames through an AAuth-Access grant or capability (AAUTH-12)');
     need(principal.capability.frm === fid, 403, 'capability is for another frame');
     need(principal.capability.scope.split(' ').includes(scope), 403, `capability lacks ${scope}`);
     return true;
@@ -422,8 +452,60 @@ export function mountFrames(ctx) {
     commit({ type: 'continuation.resumed', assetId: f.frameId, frameId: f.frameId, continuationId: c.continuationId, generation: c.generation, engineCheck: carried, by, receiptId: r.id });
     const out = { outcome: 'resume', next: c.next, continuation: c, engineCheck: carried, receipt: r.id };
     // The step's agent capability, once, to the engine side that dispatches it.
-    if (role === 'engine') { out.capability = capabilities.issue({ frameId: f.frameId, continuationId: c.continuationId, scopes: c.scopes }); c.capabilityIssued = true; }
+    if (role === 'engine') {
+      if (body.agentSub !== undefined) {
+        need(isValidAgentIdentifier(body.agentSub), 400, 'agentSub must be a valid AAuth identifier (aauth:<local>@<domain>)');
+        c.aauthAgentSub = body.agentSub;
+        out.aauthAgentSub = body.agentSub;
+      }
+      out.capability = capabilities.issue({ frameId: f.frameId, continuationId: c.continuationId, scopes: c.scopes });
+      c.capabilityIssued = true;
+    }
     return [200, out];
+  });
+
+  // Resource-managed mode (AAUTH-12): the engine binds an authorized AAuth agent
+  // identifier to a resumed continuation so the resource issues a key-bound
+  // `AAuth-Access` session token to that agent's verified `cnf.jwk`.
+  route('POST', '/frames/:id/continuations/:kid/aauth-grant', ({ params, body, principal }) => {
+    allow(principal, 'engine');
+    const f = frame(params.id);
+    open(f);
+    const c = cont(f, params.kid);
+    need(f.current === c.continuationId && c.status === 'resumed', 409, `continuation is ${c.status}, not the running step`);
+    const agentSub = body.agentSub ?? body.sub;
+    need(isValidAgentIdentifier(agentSub), 400, 'agentSub must be a valid AAuth identifier (aauth:<local>@<domain>)');
+    c.aauthAgentSub = agentSub;
+    const by = actor(principal);
+    commit({ type: 'aauth.step.granted', assetId: f.frameId, frameId: f.frameId, continuationId: c.continuationId, agentSub, scopes: c.scopes, by });
+    return [200, { frameId: f.frameId, continuationId: c.continuationId, agentSub, scopes: c.scopes }];
+  });
+
+  // Explicit resource-managed `AAuth-Access` session token exchange (AAUTH-12):
+  // an AAuth agent signed with its `aa-agent+jwt` requests the key-bound session
+  // token for its granted running step; the token is returned in `AAuth-Access`.
+  route('POST', '/frames/:id/continuations/:kid/aauth-access', ({ params, principal }) => {
+    need(principal.kind === 'agent' && principal.aauth && ctx.resource, 403, 'AAuth signed agent identity required');
+    const f = frame(params.id);
+    open(f);
+    const c = cont(f, params.kid);
+    need(f.current === c.continuationId && c.status === 'resumed', 409, `continuation is ${c.status}, not the running step`);
+    need(c.aauthAgentSub && c.aauthAgentSub === principal.aauth.sub, 403, 'agent is not granted access to this continuation');
+    const issued = ctx.resource.issueAccessToken({
+      sub: principal.aauth.sub,
+      parentAgent: principal.aauth.parentAgent,
+      cnfJwk: principal.aauth.cnfJwk,
+      frameId: f.frameId,
+      continuationId: c.continuationId,
+      scopes: c.scopes,
+      agentExp: principal.aauth.exp
+    });
+    commit({ type: 'aauth.access.issued', assetId: f.frameId, frameId: f.frameId, continuationId: c.continuationId, sub: principal.aauth.sub, by: actor(principal) });
+    return [
+      200,
+      { frameId: f.frameId, continuationId: c.continuationId, sub: principal.aauth.sub, scopes: c.scopes, expiresAt: issued.expiresAt },
+      { 'aauth-access': issued.token }
+    ];
   });
 
   // The step capability of a continuation a person resumed (a reviewer's
@@ -543,6 +625,14 @@ export function mountFrames(ctx) {
     return [200, { uri: doc.uri, revision: pinned.revision, sha256: pinned.hash, etag: pinned.etag, receipt: r.id }];
   });
   function frameDocument(principal, url, scope) {
+    if (principal.kind === 'agent' && principal.aauth && !principal.capability && typeof url === 'string' && url) {
+      const granted = Object.values(d().frames).find((cand) => {
+        if (cand.status !== 'open') return false;
+        const c = currentOf(cand);
+        return c && c.status === 'resumed' && c.aauthAgentSub === principal.aauth.sub && cand.documents.some((x) => x.uri === url);
+      });
+      if (granted) bindAauthStepSession(principal, granted);
+    }
     need(principal.kind === 'agent' && principal.capability?.frm, 403, 'the pod proxy serves agents acting on a frame');
     need(typeof url === 'string' && url, 400, 'url required');
     const f = frame(principal.capability.frm);

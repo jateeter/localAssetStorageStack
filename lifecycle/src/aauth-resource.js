@@ -14,7 +14,8 @@
 //   both). When `nonce` is present, `(sub, nonce)` is deduplicated for 2 × window.
 // - Agent tokens are Ed25519-only (`alg: "Ed25519"`, `typ: "aa-agent+jwt"`).
 import crypto from 'node:crypto';
-import { decode, thumbprint, validatePublicJwk, verify } from './jose.js';
+import fs from 'node:fs';
+import { decode, sign, thumbprint, validatePublicJwk, verify } from './jose.js';
 import { AGENT_TOKEN_TYP, MAX_TOKEN_TTL_SECONDS, isValidAgentIdentifier } from './aauth-provider.js';
 
 export const DEFAULT_SIGNATURE_WINDOW_SECONDS = 60;
@@ -22,6 +23,8 @@ export const MIN_SIGNATURE_WINDOW_SECONDS = 1;
 export const MAX_SIGNATURE_WINDOW_SECONDS = 3600;
 export const DEFAULT_SIGNATURE_LABEL = 'sig';
 export const RFC9421_ED25519_ALG = 'ed25519';
+export const ACCESS_TOKEN_TYP = 'aa-access+jwt';
+export const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 900;
 
 const LABEL_RE = /^[a-z*][a-z0-9_.*-]*$/;
 const COMPACT_JWS_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -337,7 +340,8 @@ export function signHttpRequest({
   headers = {},
   body = null,
   privateKey,
-  agentToken,
+  agentToken = null,
+  accessToken = null,
   label = DEFAULT_SIGNATURE_LABEL,
   created = Math.floor(Date.now() / 1000),
   nonce = undefined,
@@ -348,14 +352,23 @@ export function signHttpRequest({
   const bodyBuf = body === null || body === undefined
     ? Buffer.alloc(0)
     : (Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'));
-  const sigKeyVal = formatSignatureKey(agentToken, { label });
   const working = { ...headers };
   for (const k of Object.keys(working)) {
     const lk = k.toLowerCase();
-    if (lk === 'signature-key' || lk === 'signature-input' || lk === 'signature') delete working[k];
+    if (lk === 'signature-key' || lk === 'signature-input' || lk === 'signature' || (accessToken && lk === 'aauth-access')) {
+      delete working[k];
+    }
   }
-  working['Signature-Key'] = sigKeyVal;
-  const out = { 'Signature-Key': sigKeyVal };
+  const out = {};
+  if (accessToken) {
+    working['AAuth-Access'] = accessToken;
+    out['AAuth-Access'] = accessToken;
+  }
+  if (agentToken) {
+    const sigKeyVal = formatSignatureKey(agentToken, { label });
+    working['Signature-Key'] = sigKeyVal;
+    out['Signature-Key'] = sigKeyVal;
+  }
 
   if (bodyBuf.length > 0) {
     const digestVal = computeContentDigest(bodyBuf);
@@ -370,7 +383,8 @@ export function signHttpRequest({
   const parsedUrl = new URL(url);
   const components = ['@method', '@authority', '@path'];
   if (parsedUrl.search || url.includes('?')) components.push('@query');
-  components.push('signature-key');
+  if (agentToken) components.push('signature-key');
+  if (accessToken) components.push('aauth-access');
   if (bodyBuf.length > 0) components.push('content-digest');
   if ('content-type' in norm) components.push('content-type');
   for (const extra of extraComponents) {
@@ -406,6 +420,7 @@ export function verifyHttpSignature({
   windowSeconds = DEFAULT_SIGNATURE_WINDOW_SECONDS,
   requireNonce = false,
   requireAlg = false,
+  requireSignatureKey = true,
   requireBodyCoverage = true,
   requiredComponents = []
 }) {
@@ -415,7 +430,9 @@ export function verifyHttpSignature({
     throw new AAuthResourceError('invalid_signature', `invalid verification key: ${e.message}`);
   }
   const norm = normalizeHeaders(headers);
-  const { params: sigKeyParams } = parseSignatureKey(norm['signature-key'], { label });
+  const sigKeyParams = requireSignatureKey
+    ? parseSignatureKey(norm['signature-key'], { label }).params
+    : null;
   const { components, params, rawParams } = parseSignatureInput(norm['signature-input'], { label });
   const rawSig = parseSignatureBytes(norm.signature, { label });
   if (rawSig.length !== 64) {
@@ -432,7 +449,8 @@ export function verifyHttpSignature({
     ? Buffer.alloc(0)
     : (Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'));
 
-  const mustCover = new Set(['@method', '@authority', '@path', 'signature-key']);
+  const mustCover = new Set(['@method', '@authority', '@path']);
+  if (requireSignatureKey) mustCover.add('signature-key');
   if (parsedUrl.search) mustCover.add('@query');
   if (bodyBuf.length > 0 && requireBodyCoverage) {
     mustCover.add('content-digest');
@@ -483,7 +501,7 @@ export function verifyHttpSignature({
   return {
     components,
     params,
-    agentToken: sigKeyParams.jwt
+    agentToken: sigKeyParams ? sigKeyParams.jwt : null
   };
 }
 
@@ -548,6 +566,8 @@ export function aauthResource({
   aauthProvider = null,
   jwksResolver = null,
   acceptedAuthorities = null,
+  accessKeyFile = '',
+  accessTtlSeconds = DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
   signatureWindowSeconds = undefined,
   requireNonce = undefined,
   requireAlg = undefined,
@@ -555,6 +575,29 @@ export function aauthResource({
 } = {}) {
   const resolvedResource = resolveHttpsIssuer(resourceIssuer || aauthProvider?.issuer || '', 'AAuth resource issuer');
   const allowedAuthorities = buildAllowedAuthorities(resolvedResource, acceptedAuthorities);
+  const accessIssuer = resolvedResource || 'urn:realityengine:lifecycle';
+  const effectiveAccessTtl = Number.isInteger(accessTtlSeconds) && accessTtlSeconds > 0
+    ? Math.min(accessTtlSeconds, MAX_TOKEN_TTL_SECONDS)
+    : DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
+  let accessPrivateKey;
+  if (accessKeyFile && fs.existsSync(accessKeyFile)) {
+    accessPrivateKey = crypto.createPrivateKey(fs.readFileSync(accessKeyFile));
+  } else {
+    accessPrivateKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    if (accessKeyFile) {
+      fs.writeFileSync(accessKeyFile, accessPrivateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+    }
+  }
+  const rawAccessJwk = crypto.createPublicKey(accessPrivateKey).export({ format: 'jwk' });
+  const accessKid = thumbprint(rawAccessJwk);
+  const accessPublicJwk = {
+    kty: rawAccessJwk.kty,
+    crv: rawAccessJwk.crv,
+    x: rawAccessJwk.x,
+    kid: accessKid,
+    alg: 'Ed25519',
+    use: 'sig'
+  };
   const config = {
     signatureWindowSeconds: signatureWindowSeconds !== undefined
       ? Number(signatureWindowSeconds)
@@ -732,18 +775,158 @@ export function aauthResource({
     return payload;
   }
 
+  // Resource-managed mode (AAUTH-12, AAUTH_PROFILE §5.3): issue & verify
+  // key-bound `aa-access+jwt` session tokens bound to the agent's verified
+  // `cnf.jwk`, frame (`frm`), continuation (`knt`), and step scopes (`scope`).
+  function issueAccessToken({ sub, parentAgent = null, cnfJwk, frameId, continuationId, scopes, agentExp = null }) {
+    if (!isValidAgentIdentifier(sub)) {
+      throw new AAuthResourceError('invalid_signature', 'invalid agent sub for AAuth-Access');
+    }
+    validatePublicJwk(cnfJwk, { expectedAlg: 'Ed25519', requireAlg: false });
+    if (typeof frameId !== 'string' || !frameId || typeof continuationId !== 'string' || !continuationId) {
+      throw new AAuthResourceError('invalid_input', 'frameId and continuationId required for AAuth-Access');
+    }
+    const scopeList = Array.isArray(scopes) ? scopes.filter((s) => typeof s === 'string' && s) : [];
+    const t = now();
+    let exp = t + effectiveAccessTtl;
+    if (Number.isInteger(agentExp)) exp = Math.min(exp, agentExp);
+    if (exp <= t) {
+      throw new AAuthResourceError('expired_jwt', 'agent token already expired');
+    }
+    const normalizedCnfJwk = {
+      kty: cnfJwk.kty,
+      crv: cnfJwk.crv,
+      x: cnfJwk.x,
+      kid: cnfJwk.kid || thumbprint(cnfJwk),
+      alg: 'Ed25519',
+      use: 'sig'
+    };
+    const token = sign(
+      { alg: 'Ed25519', typ: ACCESS_TOKEN_TYP, kid: accessKid },
+      {
+        iss: accessIssuer,
+        aud: accessIssuer,
+        sub,
+        ...(parentAgent ? { parent_agent: parentAgent } : {}),
+        frm: frameId,
+        knt: continuationId,
+        scope: scopeList.join(' '),
+        cnf: { jwk: normalizedCnfJwk },
+        jti: crypto.randomUUID(),
+        iat: t,
+        exp
+      },
+      accessPrivateKey
+    );
+    return { token, expiresAt: exp, kid: accessKid };
+  }
+
+  function verifyAccessToken(accessToken, t) {
+    if (typeof accessToken !== 'string' || !COMPACT_JWS_RE.test(accessToken.trim())) {
+      throw new AAuthResourceError('invalid_signature', 'malformed AAuth-Access token');
+    }
+    const raw = accessToken.trim();
+    let decoded;
+    try {
+      decoded = decode(raw);
+    } catch (e) {
+      throw new AAuthResourceError('invalid_signature', `malformed AAuth-Access token: ${e.message}`);
+    }
+    if (decoded.header.alg !== 'Ed25519') {
+      throw new AAuthResourceError('unsupported_algorithm', `AAuth-Access alg must be Ed25519, got ${decoded.header.alg}`);
+    }
+    if (decoded.header.typ !== ACCESS_TOKEN_TYP) {
+      throw new AAuthResourceError('invalid_signature', `AAuth-Access typ must be ${ACCESS_TOKEN_TYP}`);
+    }
+    if (decoded.header.kid !== accessKid) {
+      throw new AAuthResourceError('unknown_key', `unknown AAuth-Access kid: ${decoded.header.kid}`);
+    }
+    let verified;
+    try {
+      verified = verify(raw, accessPublicJwk, { allowedAlgs: ['Ed25519'], requireJwkAlg: true });
+    } catch (e) {
+      throw new AAuthResourceError('invalid_signature', `AAuth-Access signature invalid: ${e.message}`);
+    }
+    const { payload } = verified;
+    if (payload.iss !== accessIssuer || payload.aud !== accessIssuer) {
+      throw new AAuthResourceError('issuer_mismatch', 'AAuth-Access issuer/audience mismatch');
+    }
+    if (!isValidAgentIdentifier(payload.sub)) {
+      throw new AAuthResourceError('invalid_signature', 'AAuth-Access sub invalid');
+    }
+    if (typeof payload.frm !== 'string' || !payload.frm || typeof payload.knt !== 'string' || !payload.knt || typeof payload.scope !== 'string') {
+      throw new AAuthResourceError('invalid_signature', 'AAuth-Access missing frame capability claims');
+    }
+    if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp)) {
+      throw new AAuthResourceError('invalid_signature', 'AAuth-Access iat/exp must be integers');
+    }
+    if (payload.exp <= t) {
+      throw new AAuthResourceError('expired_jwt', 'AAuth-Access token expired');
+    }
+    if (payload.iat > t + config.signatureWindowSeconds) {
+      throw new AAuthResourceError('clock_skew', 'AAuth-Access iat is in the future');
+    }
+    if (!payload.cnf || typeof payload.cnf !== 'object' || !payload.cnf.jwk) {
+      throw new AAuthResourceError('invalid_signature', 'AAuth-Access missing cnf.jwk');
+    }
+    try {
+      validatePublicJwk(payload.cnf.jwk, { expectedAlg: 'Ed25519', requireAlg: false });
+    } catch (e) {
+      throw new AAuthResourceError('invalid_signature', `AAuth-Access cnf.jwk invalid: ${e.message}`);
+    }
+    return payload;
+  }
+
+  function recordNonceOrThrow(sub, nonce, t) {
+    if (typeof nonce === 'string' && nonce) {
+      for (const [k, expAt] of seenNonces.entries()) {
+        if (expAt <= t) seenNonces.delete(k);
+      }
+      const replayKey = `${sub}:${nonce}`;
+      if (seenNonces.has(replayKey)) {
+        throw new AAuthResourceError('invalid_signature', 'Signature-Input nonce replay detected');
+      }
+      seenNonces.set(replayKey, t + config.signatureWindowSeconds * 2);
+    }
+  }
+
+  // Deduplicates captured `(jti, Signature)` pairs for `AAuth-Access` requests
+  // over 2 × window even when `requireNonce=false`, while still allowing the
+  // holder to sign distinct requests within its frame step.
+  const seenAccessSigs = new Map();
+  function recordAccessReplayOrThrow(jti, signatureHeader, t) {
+    for (const [k, expAt] of seenAccessSigs.entries()) {
+      if (expAt <= t) seenAccessSigs.delete(k);
+    }
+    const sigDigest = crypto.createHash('sha256').update(String(signatureHeader || ''), 'utf8').digest('hex');
+    const replayKey = `${jti}:${sigDigest}`;
+    if (seenAccessSigs.has(replayKey)) {
+      throw new AAuthResourceError('invalid_signature', 'AAuth-Access request signature replay detected');
+    }
+    seenAccessSigs.set(replayKey, t + config.signatureWindowSeconds * 2);
+  }
+
   async function verifyRequest({ method, url, headers, body = null }) {
     const norm = normalizeHeaders(headers);
     const hasBody = body !== null && body !== undefined && (Buffer.isBuffer(body) ? body.length > 0 : String(body).length > 0);
+    const hasAccessHeader = Boolean(norm['aauth-access']);
     const required = ['@method', '@authority', '@path'];
     if (String(url).includes('?')) required.push('@query');
-    required.push('signature-key');
+    required.push(hasAccessHeader ? 'aauth-access' : 'signature-key');
     if (hasBody) {
       required.push('content-digest');
       if ('content-type' in norm) required.push('content-type');
     }
 
-    if (!norm['signature-key'] || !norm['signature-input'] || !norm.signature) {
+    if (hasAccessHeader) {
+      if (!norm['signature-input'] || !norm.signature) {
+        throw new AAuthResourceError(
+          'invalid_input',
+          'AAuth-Access requires RFC 9421 Signature-Input and Signature bound to cnf.jwk',
+          { requiredInput: required }
+        );
+      }
+    } else if (!norm['signature-key'] || !norm['signature-input'] || !norm.signature) {
       throw new AAuthResourceError(
         'invalid_input',
         'AAuth signed request headers (Signature-Key, Signature-Input, Signature) required',
@@ -765,8 +948,92 @@ export function aauthResource({
       );
     }
 
-    const { params: sigKeyParams } = parseSignatureKey(norm['signature-key']);
     const t = now();
+
+    // Path A: Resource-managed mode (`AAuth-Access: <aa-access+jwt>` + RFC 9421
+    // signature under `cnf.jwk`, covering `"aauth-access"`).
+    if (hasAccessHeader) {
+      const accessClaims = verifyAccessToken(norm['aauth-access'], t);
+      const httpVerified = verifyHttpSignature({
+        method,
+        url,
+        headers,
+        body,
+        publicJwk: accessClaims.cnf.jwk,
+        now: t,
+        windowSeconds: config.signatureWindowSeconds,
+        requireNonce: config.requireNonce,
+        requireAlg: config.requireAlg,
+        requireSignatureKey: false,
+        requireBodyCoverage: true,
+        requiredComponents: ['aauth-access']
+      });
+      const nonce = httpVerified.params.nonce;
+      recordNonceOrThrow(accessClaims.sub, nonce, t);
+      recordAccessReplayOrThrow(accessClaims.jti, norm.signature, t);
+      return {
+        mode: 'aauth-access',
+        sub: accessClaims.sub,
+        iss: accessClaims.iss,
+        parentAgent: accessClaims.parent_agent || null,
+        jti: accessClaims.jti,
+        cnfKid: thumbprint(accessClaims.cnf.jwk),
+        cnfJwk: accessClaims.cnf.jwk,
+        exp: accessClaims.exp,
+        nonce: nonce || null,
+        accessToken: norm['aauth-access'].trim(),
+        capability: {
+          sub: accessClaims.sub,
+          frm: accessClaims.frm,
+          knt: accessClaims.knt,
+          scope: accessClaims.scope
+        }
+      };
+    }
+
+    // Path B: `Signature-Key: sig=jwt; jwt="<token>"` (supports `aa-agent+jwt`
+    // and key-bound `aa-access+jwt`).
+    const { params: sigKeyParams } = parseSignatureKey(norm['signature-key']);
+    let peekTyp = null;
+    try { peekTyp = decode(sigKeyParams.jwt).header.typ; } catch { /* handled below */ }
+
+    if (peekTyp === ACCESS_TOKEN_TYP) {
+      const accessClaims = verifyAccessToken(sigKeyParams.jwt, t);
+      const httpVerified = verifyHttpSignature({
+        method,
+        url,
+        headers,
+        body,
+        publicJwk: accessClaims.cnf.jwk,
+        now: t,
+        windowSeconds: config.signatureWindowSeconds,
+        requireNonce: config.requireNonce,
+        requireAlg: config.requireAlg,
+        requireBodyCoverage: true
+      });
+      const nonce = httpVerified.params.nonce;
+      recordNonceOrThrow(accessClaims.sub, nonce, t);
+      recordAccessReplayOrThrow(accessClaims.jti, norm.signature, t);
+      return {
+        mode: 'aauth-access',
+        sub: accessClaims.sub,
+        iss: accessClaims.iss,
+        parentAgent: accessClaims.parent_agent || null,
+        jti: accessClaims.jti,
+        cnfKid: thumbprint(accessClaims.cnf.jwk),
+        cnfJwk: accessClaims.cnf.jwk,
+        exp: accessClaims.exp,
+        nonce: nonce || null,
+        accessToken: sigKeyParams.jwt,
+        capability: {
+          sub: accessClaims.sub,
+          frm: accessClaims.frm,
+          knt: accessClaims.knt,
+          scope: accessClaims.scope
+        }
+      };
+    }
+
     const agentClaims = await verifyAgentJwt(sigKeyParams.jwt, t);
 
     const httpVerified = verifyHttpSignature({
@@ -783,23 +1050,16 @@ export function aauthResource({
     });
 
     const nonce = httpVerified.params.nonce;
-    if (typeof nonce === 'string' && nonce) {
-      for (const [k, expAt] of seenNonces.entries()) {
-        if (expAt <= t) seenNonces.delete(k);
-      }
-      const replayKey = `${agentClaims.sub}:${nonce}`;
-      if (seenNonces.has(replayKey)) {
-        throw new AAuthResourceError('invalid_signature', 'Signature-Input nonce replay detected');
-      }
-      seenNonces.set(replayKey, t + config.signatureWindowSeconds * 2);
-    }
+    recordNonceOrThrow(agentClaims.sub, nonce, t);
 
     return {
+      mode: 'aauth',
       sub: agentClaims.sub,
       iss: agentClaims.iss,
       parentAgent: agentClaims.parent_agent || null,
       jti: agentClaims.jti,
       cnfKid: thumbprint(agentClaims.cnf.jwk),
+      cnfJwk: agentClaims.cnf.jwk,
       exp: agentClaims.exp,
       nonce: nonce || null,
       agentToken: sigKeyParams.jwt
@@ -808,6 +1068,9 @@ export function aauthResource({
 
   return {
     issuer: resolvedResource,
+    accessPublicJwk: () => ({ ...accessPublicJwk }),
+    issueAccessToken,
+    verifyAccessToken,
     getConfig,
     setConfig,
     metadata,
