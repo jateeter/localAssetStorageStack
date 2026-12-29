@@ -138,10 +138,13 @@ services:
       TLS_CERT_FILE: /pki/self/chain.pem
       # Outbound calls (assets-css) verify against the install CA.
       NODE_EXTRA_CA_CERTS: /pki/ca.crt
-      # AAuth Agent Provider public HTTPS issuer URL (AAUTH-06, D1/D2).
-      # scripts/up.js sets this to the lifecycle service's published HTTPS URL
-      # so verifiers following jwks_uri reach this instance.
+      # AAuth Agent Provider public HTTPS issuer URL, strict-mTLS token endpoint,
+      # and agent domain (AAUTH-06/07/08, D1/D2). scripts/up.js sets
+      # AAUTH_PROVIDER_ISSUER and AAUTH_TOKEN_ENDPOINT from the published ports.
       AAUTH_PROVIDER_ISSUER: ${AAUTH_PROVIDER_ISSUER:-}
+      AAUTH_TOKEN_ENDPOINT: ${AAUTH_TOKEN_ENDPOINT:-}
+      AAUTH_ENROLL_PORT: "8444"
+      AAUTH_PROVIDER_DOMAIN: ${RE_AAUTH_PROVIDER_DOMAIN:-agents.realityengine.local}
       # The domains' review rules, which this service enacts (owner 2026-12-14,
       # localAssetStorageStack#8): RealityEngine_Machines domains/review-rules/,
       # mounted by scripts/up.js.
@@ -156,6 +159,9 @@ services:
     ports:
       - target: 8443
         published: "${LIFECYCLE_HOST_PORT:-0}"
+        host_ip: 127.0.0.1
+      - target: 8444
+        published: "${LIFECYCLE_ENROLL_HOST_PORT:-0}"
         host_ip: 127.0.0.1
     networks: [reality-engine]
     depends_on:
