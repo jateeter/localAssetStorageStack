@@ -33,7 +33,8 @@ import { sign, thumbprint } from '../src/jose.js';
 const TOKENS = {
   admin: 'a'.repeat(40),
   registrar: 'r'.repeat(40),
-  engine: 'e'.repeat(40)
+  engine: 'e'.repeat(40),
+  'aauth-policy': 'p'.repeat(40)
 };
 
 // RFC 8037 test vector key used by the vendored aauth-go-v0.3.0 community suite
@@ -239,9 +240,21 @@ test('AAUTH-11: RFC 9421, Content-Digest, Signature-Key, Signature-Error, and AA
 test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifies signed agent calls, and challenges 401 fail-closed', async () => {
   let clock = 1_800_000_000;
   const issuer = 'https://localhost:19460';
+  const issuerHost = 'localhost:19460';
+  const aliasHost = 'lifecycle:8443';
   const aauth = agentProvider({ issuer, overlapSeconds: 3600, now: () => clock });
-  const aauthRes = aauthResource({ aauthProvider: aauth, now: () => clock });
-  const app = createApp({ tokens: TOKENS, store: new Store(), aauth, aauthRes, tls: TLS });
+  const aauthRes = aauthResource({ aauthProvider: aauth, acceptedAuthorities: [aliasHost], now: () => clock });
+  const store = new Store();
+  store.d.frames['frm-1'] = {
+    frameId: 'frm-1',
+    status: 'open',
+    current: 'k0',
+    documents: [{ assetId: 'asset-1', uri: 'https://css.local/doc', revision: 'r1', sha256: 'abc', etag: '"e1"' }],
+    upstreamRefs: [],
+    continuations: [{ continuationId: 'k0', generation: 1, status: 'resumed', scopes: ['frame:read', 'pod:read'] }],
+    observed: {}
+  };
+  const app = createApp({ tokens: TOKENS, store, aauth, aauthRes, tls: TLS });
   const enrollApp = createAauthEnrollServer({ aauth, tls: MTLS });
   const srv = await listenHttps(app);
   const enroll = await listenHttps(enrollApp);
@@ -289,7 +302,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     assert.equal(enrolled.status, 200);
     const agentToken = enrolled.body.token;
 
-    const whoamiUrl = `${srv.base}/whoami`;
+    const whoamiUrl = `${issuer}/whoami`;
     const signedGet = signHttpRequest({
       method: 'GET',
       url: whoamiUrl,
@@ -298,7 +311,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
       created: clock,
       nonce: 'nonce-1'
     });
-    const okWhoami = await httpsRequest(srv.port, { reqPath: '/whoami', headers: signedGet });
+    const okWhoami = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...signedGet } });
     assert.equal(okWhoami.status, 200);
     assert.equal(okWhoami.body.kind, 'agent');
     assert.equal(okWhoami.body.auth, 'aauth');
@@ -306,8 +319,58 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     assert.equal(okWhoami.body.iss, issuer);
     assert.equal(okWhoami.body.cnf_kid, agentKey.publicJwk.kid);
 
+    // 3b. Configured lane alias authority (lifecycle:8443) verifies 200
+    const aliasSignedGet = signHttpRequest({
+      method: 'GET',
+      url: `https://${aliasHost}/whoami`,
+      privateKey: agentKey.privateKey,
+      agentToken,
+      created: clock,
+      nonce: 'nonce-alias-1'
+    });
+    const aliasWhoami = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: aliasHost, ...aliasSignedGet } });
+    assert.equal(aliasWhoami.status, 200);
+    assert.equal(aliasWhoami.body.sub, agentSub);
+
+    // 3c. Cross-resource replay (signed for another Host/authority) is refused 401 invalid_signature
+    const otherHostSigned = signHttpRequest({
+      method: 'GET',
+      url: 'https://other.example/whoami',
+      privateKey: agentKey.privateKey,
+      agentToken,
+      created: clock,
+      nonce: 'nonce-other-host'
+    });
+    const otherHostRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: 'other.example', ...otherHostSigned } });
+    assert.equal(otherHostRes.status, 401);
+    assert.equal(otherHostRes.headers['signature-error'], 'error=invalid_signature');
+    assert.equal(otherHostRes.headers['aauth-requirement'], 'requirement=agent-token');
+
+    // 3d. Verified AAuth agent without a frame capability gets 403 (never 500) on frame & pod routes
+    const frameSigned = signHttpRequest({
+      method: 'GET',
+      url: `${issuer}/frames/frm-1`,
+      privateKey: agentKey.privateKey,
+      agentToken,
+      created: clock,
+      nonce: 'nonce-frame-403'
+    });
+    const frameRes = await httpsRequest(srv.port, { reqPath: '/frames/frm-1', headers: { host: issuerHost, ...frameSigned } });
+    assert.equal(frameRes.status, 403);
+
+    const podSigned = signHttpRequest({
+      method: 'GET',
+      url: `${issuer}/pod?url=https%3A%2F%2Fcss.local%2Fdoc`,
+      privateKey: agentKey.privateKey,
+      agentToken,
+      created: clock,
+      nonce: 'nonce-pod-403'
+    });
+    const podRes = await httpsRequest(srv.port, { reqPath: '/pod?url=https%3A%2F%2Fcss.local%2Fdoc', headers: { host: issuerHost, ...podSigned } });
+    assert.equal(podRes.status, 403);
+
     // 4. Replaying the exact same nonce fails closed with 401 Signature-Error
-    const replayed = await httpsRequest(srv.port, { reqPath: '/whoami', headers: signedGet });
+    const replayed = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...signedGet } });
     assert.equal(replayed.status, 401);
     assert.equal(replayed.headers['signature-error'], 'error=invalid_signature');
     assert.equal(replayed.headers['aauth-requirement'], 'requirement=agent-token');
@@ -335,7 +398,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
       created: clock,
       nonce: 'nonce-clone-1'
     });
-    const cloneWhoami = await httpsRequest(srv.port, { reqPath: '/whoami', headers: signedCloneGet });
+    const cloneWhoami = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...signedCloneGet } });
     assert.equal(cloneWhoami.status, 200);
     assert.equal(cloneWhoami.body.sub, cloneSub);
     assert.equal(cloneWhoami.body.parent_agent, agentSub);
@@ -350,14 +413,14 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
       created: clock,
       nonce: 'nonce-after-rotate'
     });
-    const afterRotate = await httpsRequest(srv.port, { reqPath: '/whoami', headers: afterRotateHeaders });
+    const afterRotate = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...afterRotateHeaders } });
     assert.equal(afterRotate.status, 200);
 
     // 7. Tampered body fails Content-Digest check with 401 invalid_signature
     const postBody = JSON.stringify({ hello: 'world' });
     const signedPost = signHttpRequest({
       method: 'POST',
-      url: `${srv.base}/assets`,
+      url: `${issuer}/assets`,
       headers: { 'content-type': 'application/json' },
       body: postBody,
       privateKey: agentKey.privateKey,
@@ -368,7 +431,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     const tamperedPost = await httpsRequest(srv.port, {
       method: 'POST',
       reqPath: '/assets',
-      headers: { 'content-type': 'application/json', ...signedPost },
+      headers: { host: issuerHost, 'content-type': 'application/json', ...signedPost },
       body: JSON.stringify({ hello: 'tampered' })
     });
     assert.equal(tamperedPost.status, 401);
@@ -383,12 +446,13 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
       created: clock + 65,
       nonce: 'nonce-future'
     });
-    const futureRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: futureHeaders });
+    const futureRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...futureHeaders } });
     assert.equal(futureRes.status, 401);
     assert.equal(futureRes.headers['signature-error'], 'error=clock_skew');
 
     // 9. Dynamic config via PUT /aauth/verification-policy (AAUTH_PROFILE §5.5):
-    //    admin-only, enforces [1, 3600] bounds (400 keeps current policy), updates resource metadata immediately.
+    //    narrow `aauth-policy` role and `admin` allowed; `aauth-policy` cannot reach /roles or /assets;
+    //    enforces [1, 3600] bounds (400 keeps current policy); updates resource metadata immediately.
     const nonAdminPolicy = await httpsRequest(srv.port, {
       method: 'PUT',
       reqPath: '/aauth/verification-policy',
@@ -397,10 +461,24 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     });
     assert.equal(nonAdminPolicy.status, 403);
 
+    const policyRoleNoRoles = await httpsRequest(srv.port, {
+      reqPath: '/roles',
+      headers: { authorization: `Bearer ${TOKENS['aauth-policy']}` }
+    });
+    assert.equal(policyRoleNoRoles.status, 403);
+
+    const policyRoleNoAssets = await httpsRequest(srv.port, {
+      method: 'POST',
+      reqPath: '/assets',
+      headers: { authorization: `Bearer ${TOKENS['aauth-policy']}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'a1' })
+    });
+    assert.equal(policyRoleNoAssets.status, 403);
+
     const outOfBoundsPolicy = await httpsRequest(srv.port, {
       method: 'PUT',
       reqPath: '/aauth/verification-policy',
-      headers: { authorization: `Bearer ${TOKENS.admin}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${TOKENS['aauth-policy']}`, 'content-type': 'application/json' },
       body: JSON.stringify({ signatureWindowSeconds: 3601 })
     });
     assert.equal(outOfBoundsPolicy.status, 400);
@@ -409,7 +487,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     const putPolicy = await httpsRequest(srv.port, {
       method: 'PUT',
       reqPath: '/aauth/verification-policy',
-      headers: { authorization: `Bearer ${TOKENS.admin}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${TOKENS['aauth-policy']}`, 'content-type': 'application/json' },
       body: JSON.stringify({ signatureWindowSeconds: 120, requireNonce: true, requireAlg: true })
     });
     assert.equal(putPolicy.status, 200);
@@ -417,10 +495,16 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     const getPolicy = await httpsRequest(srv.port, {
       method: 'GET',
       reqPath: '/aauth/verification-policy',
-      headers: { authorization: `Bearer ${TOKENS.admin}` }
+      headers: { authorization: `Bearer ${TOKENS['aauth-policy']}` }
     });
     assert.equal(getPolicy.status, 200);
     assert.deepEqual(getPolicy.body, { signatureWindowSeconds: 120, requireNonce: true, requireAlg: true });
+    const adminGetPolicy = await httpsRequest(srv.port, {
+      method: 'GET',
+      reqPath: '/aauth/verification-policy',
+      headers: { authorization: `Bearer ${TOKENS.admin}` }
+    });
+    assert.equal(adminGetPolicy.status, 200);
     const metaAfter = await httpsRequest(srv.port, { reqPath: '/.well-known/aauth-resource.json' });
     assert.equal(metaAfter.body.signature_window, 120);
 
@@ -433,7 +517,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
       includeNonce: false,
       includeAlg: true
     });
-    const noNonceRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: noNonceHeaders });
+    const noNonceRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...noNonceHeaders } });
     assert.equal(noNonceRes.status, 401);
     assert.equal(noNonceRes.headers['signature-error'], 'error=invalid_input');
 
@@ -447,7 +531,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
       nonce: 'nonce-no-alg',
       includeAlg: false
     });
-    const noAlgRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: noAlgHeaders });
+    const noAlgRes = await httpsRequest(srv.port, { reqPath: '/whoami', headers: { host: issuerHost, ...noAlgHeaders } });
     assert.equal(noAlgRes.status, 401);
     assert.equal(noAlgRes.headers['signature-error'], 'error=unsupported_algorithm');
 
@@ -459,7 +543,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     );
     const untrustedRes = await httpsRequest(srv.port, {
       reqPath: '/whoami',
-      headers: signHttpRequest({ method: 'GET', url: whoamiUrl, privateKey: agentKey.privateKey, agentToken: untrustedTok, created: clock, nonce: 'n-untrusted' })
+      headers: { host: issuerHost, ...signHttpRequest({ method: 'GET', url: whoamiUrl, privateKey: agentKey.privateKey, agentToken: untrustedTok, created: clock, nonce: 'n-untrusted' }) }
     });
     assert.equal(untrustedRes.status, 401);
     assert.equal(untrustedRes.headers['signature-error'], 'error=issuer_mismatch');
@@ -467,7 +551,7 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     clock += 2000; // past agentToken exp (1800s)
     const expiredRes = await httpsRequest(srv.port, {
       reqPath: '/whoami',
-      headers: signHttpRequest({ method: 'GET', url: whoamiUrl, privateKey: agentKey.privateKey, agentToken, created: clock, nonce: 'n-expired' })
+      headers: { host: issuerHost, ...signHttpRequest({ method: 'GET', url: whoamiUrl, privateKey: agentKey.privateKey, agentToken, created: clock, nonce: 'n-expired' }) }
     });
     assert.equal(expiredRes.status, 401);
     assert.equal(expiredRes.headers['signature-error'], 'error=expired_jwt');

@@ -198,6 +198,9 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
       req.headers['signature-key'] || req.headers['signature-input'] || req.headers.signature
     );
     if (hasAauthSig) {
+      // Lifecycle is TLS-only on the lane; the derived scheme is not covered by
+      // an RFC 9421 signature component (verifyRequest binds @authority to this
+      // resource's issuer / AAUTH_RESOURCE_AUTHORITIES).
       const fullUrl = `${tls ? 'https' : 'http'}://${req.headers.host || 'localhost'}${req.url}`;
       const verified = await resource.verifyRequest({
         method: req.method,
@@ -413,14 +416,15 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
       : { kind: 'agent', principal: principal.capability.sub, frame: principal.capability.frm, continuation: principal.capability.knt })
     : { kind: principal.kind, webId: principal.webId, roles: principal.roles }]);
   // Runtime AAuth verification policy (AAUTH_PROFILE §5.5, owner ruling 2026-12-29):
-  // admin/operator reads and pushes { signatureWindowSeconds, requireNonce, requireAlg }
-  // without restart; /.well-known/aauth-resource.json immediately reflects signature_window.
+  // Manager's narrow `aauth-policy` role (or `admin`) reads and pushes
+  // { signatureWindowSeconds, requireNonce, requireAlg } without restart;
+  // /.well-known/aauth-resource.json immediately reflects signature_window.
   route('GET', '/aauth/verification-policy', ({ principal }) => {
-    allow(principal, 'admin');
+    allow(principal, 'admin', 'aauth-policy');
     return [200, resource.getConfig()];
   });
   route('PUT', '/aauth/verification-policy', ({ principal, body }) => {
-    allow(principal, 'admin');
+    allow(principal, 'admin', 'aauth-policy');
     const updated = resource.setConfig(body);
     commit({
       type: 'aauth.verification_policy.updated',

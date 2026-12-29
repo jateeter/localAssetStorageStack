@@ -518,16 +518,43 @@ function resolveHttpsIssuer(url, label) {
   return `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '')}`;
 }
 
+function normalizeAuthorityEntry(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  return deriveAuthority(s.includes('://') ? s : `https://${s}`);
+}
+
+function buildAllowedAuthorities(resolvedResource, acceptedAuthorities) {
+  const set = new Set();
+  if (resolvedResource) set.add(deriveAuthority(resolvedResource));
+  const rawEnv = String(process.env.AAUTH_RESOURCE_AUTHORITIES || '').trim();
+  if (rawEnv) {
+    for (const part of rawEnv.split(',')) {
+      const norm = normalizeAuthorityEntry(part);
+      if (norm) set.add(norm);
+    }
+  }
+  if (acceptedAuthorities) {
+    for (const entry of acceptedAuthorities) {
+      const norm = normalizeAuthorityEntry(entry);
+      if (norm) set.add(norm);
+    }
+  }
+  return set;
+}
+
 export function aauthResource({
   resourceIssuer = '',
   aauthProvider = null,
   jwksResolver = null,
+  acceptedAuthorities = null,
   signatureWindowSeconds = undefined,
   requireNonce = undefined,
   requireAlg = undefined,
   now = () => Math.floor(Date.now() / 1000)
 } = {}) {
   const resolvedResource = resolveHttpsIssuer(resourceIssuer || aauthProvider?.issuer || '', 'AAuth resource issuer');
+  const allowedAuthorities = buildAllowedAuthorities(resolvedResource, acceptedAuthorities);
   const config = {
     signatureWindowSeconds: signatureWindowSeconds !== undefined
       ? Number(signatureWindowSeconds)
@@ -688,6 +715,19 @@ export function aauthResource({
       if (!isValidAgentIdentifier(payload.parent_agent) || payload.parent_agent === payload.sub) {
         throw new AAuthResourceError('invalid_signature', 'agent token parent_agent invalid');
       }
+      const [parentLocal, parentDomain] = payload.parent_agent.slice('aauth:'.length).split('@');
+      const [subLocal, subDomain] = payload.sub.slice('aauth:'.length).split('@');
+      if (
+        parentLocal.includes('+')
+        || subDomain !== parentDomain
+        || !subLocal.startsWith(`${parentLocal}+`)
+        || subLocal.length <= parentLocal.length + 1
+      ) {
+        throw new AAuthResourceError(
+          'invalid_signature',
+          'agent token sub must derive from parent_agent as aauth:<parent-local>+<discriminator>@<parent-domain>'
+        );
+      }
     }
     return payload;
   }
@@ -695,7 +735,9 @@ export function aauthResource({
   async function verifyRequest({ method, url, headers, body = null }) {
     const norm = normalizeHeaders(headers);
     const hasBody = body !== null && body !== undefined && (Buffer.isBuffer(body) ? body.length > 0 : String(body).length > 0);
-    const required = ['@method', '@authority', '@path', 'signature-key'];
+    const required = ['@method', '@authority', '@path'];
+    if (String(url).includes('?')) required.push('@query');
+    required.push('signature-key');
     if (hasBody) {
       required.push('content-digest');
       if ('content-type' in norm) required.push('content-type');
@@ -706,6 +748,20 @@ export function aauthResource({
         'invalid_input',
         'AAuth signed request headers (Signature-Key, Signature-Input, Signature) required',
         { requiredInput: required }
+      );
+    }
+
+    // Bind signed @authority to this resource (RFC 9421 §7.2; AAUTH-11).
+    // Agent tokens carry no `aud`, so @authority is the sole resource binding
+    // preventing cross-resource replay within the signature window.
+    if (allowedAuthorities.size === 0) {
+      throw new AAuthResourceError('invalid_signature', 'AAuth resource authority is not configured');
+    }
+    const reqAuthority = deriveAuthority(url);
+    if (!allowedAuthorities.has(reqAuthority)) {
+      throw new AAuthResourceError(
+        'invalid_signature',
+        `request @authority ${reqAuthority} does not match this resource`
       );
     }
 
