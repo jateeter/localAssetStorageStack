@@ -71,7 +71,16 @@ function signLeaf(caKey, caCert, prefix, cn, san) {
 }
 
 const lane = makeCaAndLeaf('lane', 're-lane-ca', 'lifecycle', 'IP:127.0.0.1,DNS:localhost');
-const laneClient = signLeaf(lane.caKey, lane.caCert, 'langchain-agent', 'langchain-agent', 'DNS:langchain-agent');
+const docReviewerClient = signLeaf(lane.caKey, lane.caCert, 'doc-reviewer', 'doc-reviewer', 'DNS:doc-reviewer');
+const parentAgentClient = signLeaf(lane.caKey, lane.caCert, 'parent-agent', 'parent-agent', 'DNS:parent-agent');
+const otherLaneClient = signLeaf(lane.caKey, lane.caCert, 'other-service', 'other-service', 'DNS:other-service');
+const uriBoundClient = signLeaf(
+  lane.caKey,
+  lane.caCert,
+  'uri-agent',
+  'langchain-pod',
+  `URI:aauth:uri-agent@${DEFAULT_AGENT_DOMAIN}`
+);
 const rogue = makeCaAndLeaf('rogue', 'untrusted-ca', 'rogue-client', 'DNS:rogue');
 
 const TLS = { key: lane.key, cert: lane.cert };
@@ -332,27 +341,55 @@ test('AAUTH-07: strict-mTLS POST /aauth/token requires lane mTLS + PoP and mints
       pop: makePop()
     }, { clientCert: rogue }));
 
-    // 2b. Non-mTLS main listener refuses POST /aauth/token with 401
+    // 2b. Main listener does not serve /aauth/token (removed dead duplicate route; returns 401/404)
     const mainNoMtls = await httpsPostJson(srv.port, '/aauth/token', {
       agent: 'doc-reviewer',
       jwk: agentKey.publicJwk,
       pop: makePop()
-    });
-    assert.equal(mainNoMtls.status, 401);
+    }, { headers: { authorization: `Bearer ${TOKENS.admin}` } });
+    assert.equal(mainNoMtls.status, 404);
 
-    // 3. Valid lane mTLS cert + valid PoP -> 200 aa-agent+jwt
-    const pop1 = makePop({ jti: 'pop-jti-1' });
+    // 2c. BLOCKER 1 (mTLS peer-to-sub binding): valid lane cert for other-service
+    //     cannot mint a token for doc-reviewer -> refused 403
+    const wrongPeerRes = await httpsPostJson(enroll.port, '/aauth/token', {
+      agent: 'doc-reviewer',
+      jwk: agentKey.publicJwk,
+      pop: makePop({ jti: 'pop-wrong-peer' })
+    }, { clientCert: otherLaneClient });
+    assert.equal(wrongPeerRes.status, 403);
+    assert.match(wrongPeerRes.body.error, /not authorized/);
+
+    // 3. Valid lane mTLS cert matching doc-reviewer + valid PoP (within default ±60s window) -> 200 aa-agent+jwt
+    const pop1 = makePop({ jti: 'pop-jti-1', iat: clock - 59 });
     const okRes = await httpsPostJson(enroll.port, '/aauth/token', {
       agent: 'doc-reviewer',
       jwk: agentKey.publicJwk,
       pop: pop1,
       ttlSeconds: 3600
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(okRes.status, 200);
     assert.equal(okRes.body.token_type, AGENT_TOKEN_TYP);
     assert.equal(okRes.body.sub, expectedSub);
     assert.equal(okRes.body.expires_in, 3600);
     assert.equal(okRes.body.parent_agent, undefined);
+
+    // 3b. URI SAN binding (`URI:aauth:uri-agent@<domain>`) authorizes exact subject and refuses others
+    const uriKey = makeAgentKeypair();
+    const uriSub = `aauth:uri-agent@${DEFAULT_AGENT_DOMAIN}`;
+    const uriOk = await httpsPostJson(enroll.port, '/aauth/token', {
+      agent: uriSub,
+      jwk: uriKey.publicJwk,
+      pop: createPopJwt({ sub: uriSub, aud: issuer, privateKey: uriKey.privateKey, publicJwk: uriKey.publicJwk, iat: clock })
+    }, { clientCert: uriBoundClient });
+    assert.equal(uriOk.status, 200);
+    assert.equal(uriOk.body.sub, uriSub);
+
+    const uriForbidden = await httpsPostJson(enroll.port, '/aauth/token', {
+      agent: 'doc-reviewer',
+      jwk: uriKey.publicJwk,
+      pop: createPopJwt({ sub: expectedSub, aud: issuer, privateKey: uriKey.privateKey, publicJwk: uriKey.publicJwk, iat: clock })
+    }, { clientCert: uriBoundClient });
+    assert.equal(uriForbidden.status, 403);
 
     // Verify token offline against /.well-known/aauth-jwks.json and via verifyAgentToken()
     const jwksDoc = await (await fetch(`${srv.base}/.well-known/aauth-jwks.json`)).json();
@@ -374,37 +411,37 @@ test('AAUTH-07: strict-mTLS POST /aauth/token requires lane mTLS + PoP and mints
       agent: 'doc-reviewer',
       jwk: agentKey.publicJwk,
       pop: pop1
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(replayRes.status, 401);
     assert.match(replayRes.body.error, /replay/);
 
-    // 5. Wrong-key PoP, wrong-aud PoP, stale PoP, bad JWK, TTL > 24 h, wrong domain all fail closed
+    // 5. Wrong-key PoP, wrong-aud PoP, stale PoP (> 60s), bad JWK, TTL > 24 h, wrong domain all fail closed
     const wrongKeyPop = await httpsPostJson(enroll.port, '/aauth/token', {
       agent: 'doc-reviewer',
       jwk: agentKey.publicJwk,
       pop: makePop({ privateKey: otherKey.privateKey })
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(wrongKeyPop.status, 401);
 
     const wrongAudPop = await httpsPostJson(enroll.port, '/aauth/token', {
       agent: 'doc-reviewer',
       jwk: agentKey.publicJwk,
       pop: makePop({ aud: 'https://other.example' })
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(wrongAudPop.status, 401);
 
     const stalePop = await httpsPostJson(enroll.port, '/aauth/token', {
       agent: 'doc-reviewer',
       jwk: agentKey.publicJwk,
-      pop: makePop({ iat: clock - 120 })
-    }, { clientCert: laneClient });
+      pop: makePop({ iat: clock - 61 })
+    }, { clientCert: docReviewerClient });
     assert.equal(stalePop.status, 401);
 
     const badJwk = await httpsPostJson(enroll.port, '/aauth/token', {
       agent: 'doc-reviewer',
       jwk: { ...agentKey.publicJwk, alg: 'EdDSA' },
       pop: makePop()
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(badJwk.status, 400);
 
     const overTtl = await httpsPostJson(enroll.port, '/aauth/token', {
@@ -412,21 +449,21 @@ test('AAUTH-07: strict-mTLS POST /aauth/token requires lane mTLS + PoP and mints
       jwk: agentKey.publicJwk,
       pop: makePop(),
       ttlSeconds: MAX_TOKEN_TTL_SECONDS + 1
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(overTtl.status, 400);
 
     const wrongDomain = await httpsPostJson(enroll.port, '/aauth/token', {
       agent: 'aauth:doc-reviewer@evil.example',
       jwk: agentKey.publicJwk,
       pop: makePop({ sub: 'aauth:doc-reviewer@evil.example' })
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(wrongDomain.status, 403);
 
     // 6. Audit event logged with peer CN and no raw token or private key
     const issuedEvents = log.read((e) => e.type === 'aauth.token.issued');
-    assert.equal(issuedEvents.length, 1);
+    assert.equal(issuedEvents.length, 2);
     assert.equal(issuedEvents[0].sub, expectedSub);
-    assert.equal(issuedEvents[0].peerCn, 'langchain-agent');
+    assert.equal(issuedEvents[0].peerCn, 'doc-reviewer');
     assert.equal(issuedEvents[0].cnfKid, agentKey.publicJwk.kid);
     assert.equal(JSON.stringify(issuedEvents[0]).includes(okRes.body.token), false);
   } finally {
@@ -466,13 +503,13 @@ test('AAUTH-08: depth-1 sub-agent tokens require distinct key, bound TTL, and re
   assert.equal(isValidAgentIdentifier('aauth:agent@agent..example'), false);
 
   try {
-    // Mint parent token with 1200 s TTL
+    // Mint parent token with 1200 s TTL using parent-agent's lane cert
     const parentRes = await httpsPostJson(srv.port, '/aauth/token', {
       agent: parentSub,
       jwk: parentKey.publicJwk,
       pop: createPopJwt({ sub: parentSub, aud: issuer, privateKey: parentKey.privateKey, publicJwk: parentKey.publicJwk, iat: clock }),
       ttlSeconds: 1200
-    }, { clientCert: laneClient });
+    }, { clientCert: parentAgentClient });
     assert.equal(parentRes.status, 200);
     const parentToken = parentRes.body.token;
     const parentExp = parentRes.body.exp;
@@ -481,24 +518,40 @@ test('AAUTH-08: depth-1 sub-agent tokens require distinct key, bound TTL, and re
     clock += 200;
     aauth.rotate();
 
+    // 0. BLOCKER 1 on sub-agent: a different lane peer cert cannot mint a clone using parentToken -> 403
+    const stolenParentRes = await httpsPostJson(srv.port, '/aauth/token', {
+      agent: cloneSub,
+      jwk: cloneKey.publicJwk,
+      pop: createPopJwt({ sub: cloneSub, aud: issuer, privateKey: cloneKey.privateKey, publicJwk: cloneKey.publicJwk, iat: clock }),
+      parentToken
+    }, { clientCert: otherLaneClient });
+    assert.equal(stolenParentRes.status, 403);
+
+    // 0b. BLOCKER 2 (draft 00 §5.2): sub-agent sub MUST be <parent-local>+<discriminator>@<parent-domain>
+    for (const forgedSub of [
+      `aauth:admin@${DEFAULT_AGENT_DOMAIN}`,
+      `aauth:other-agent+clone1@${DEFAULT_AGENT_DOMAIN}`,
+      parentSub
+    ]) {
+      const forgedRes = await httpsPostJson(srv.port, '/aauth/token', {
+        agent: forgedSub,
+        jwk: cloneKey.publicJwk,
+        pop: createPopJwt({ sub: forgedSub, aud: issuer, privateKey: cloneKey.privateKey, publicJwk: cloneKey.publicJwk, iat: clock }),
+        parentToken
+      }, { clientCert: parentAgentClient });
+      assert.equal(forgedRes.status, 403);
+      assert.match(forgedRes.body.error, /derived from parent/);
+    }
+
     // 1. Same-key clone request -> refused 403
     const sameKeyRes = await httpsPostJson(srv.port, '/aauth/token', {
       agent: cloneSub,
       jwk: parentKey.publicJwk,
       pop: createPopJwt({ sub: cloneSub, aud: issuer, privateKey: parentKey.privateKey, publicJwk: parentKey.publicJwk, iat: clock }),
       parentToken
-    }, { clientCert: laneClient });
+    }, { clientCert: parentAgentClient });
     assert.equal(sameKeyRes.status, 403);
     assert.match(sameKeyRes.body.error, /distinct key/);
-
-    // 2. Same-subject clone request -> refused 400
-    const sameSubRes = await httpsPostJson(srv.port, '/aauth/token', {
-      agent: parentSub,
-      jwk: cloneKey.publicJwk,
-      pop: createPopJwt({ sub: parentSub, aud: issuer, privateKey: cloneKey.privateKey, publicJwk: cloneKey.publicJwk, iat: clock }),
-      parentToken
-    }, { clientCert: laneClient });
-    assert.equal(sameSubRes.status, 400);
 
     // 3. Valid depth-1 clone request with distinct key -> 200, parent_agent set, exp clamped to parentExp
     const cloneRes = await httpsPostJson(srv.port, '/aauth/token', {
@@ -507,7 +560,7 @@ test('AAUTH-08: depth-1 sub-agent tokens require distinct key, bound TTL, and re
       pop: createPopJwt({ sub: cloneSub, aud: issuer, privateKey: cloneKey.privateKey, publicJwk: cloneKey.publicJwk, iat: clock }),
       ttlSeconds: 7200, // exceeds remaining 1000 s of parent
       parentToken
-    }, { clientCert: laneClient });
+    }, { clientCert: parentAgentClient });
     assert.equal(cloneRes.status, 200);
     assert.equal(cloneRes.body.sub, cloneSub);
     assert.equal(cloneRes.body.parent_agent, parentSub);
@@ -525,20 +578,54 @@ test('AAUTH-08: depth-1 sub-agent tokens require distinct key, bound TTL, and re
       jwk: grandChildKey.publicJwk,
       pop: createPopJwt({ sub: grandChildSub, aud: issuer, privateKey: grandChildKey.privateKey, publicJwk: grandChildKey.publicJwk, iat: clock }),
       parentToken: cloneRes.body.token
-    }, { clientCert: laneClient });
+    }, { clientCert: parentAgentClient });
     assert.equal(depth2Res.status, 403);
     assert.match(depth2Res.body.error, /depth exceeds maximum of 1/);
 
     // 5. Expired parent token -> refused 401
     clock = parentExp + 1;
     const expiredParentRes = await httpsPostJson(srv.port, '/aauth/token', {
-      agent: 'aauth:late-clone@' + DEFAULT_AGENT_DOMAIN,
+      agent: `aauth:parent-agent+late@${DEFAULT_AGENT_DOMAIN}`,
       jwk: grandChildKey.publicJwk,
-      pop: createPopJwt({ sub: `aauth:late-clone@${DEFAULT_AGENT_DOMAIN}`, aud: issuer, privateKey: grandChildKey.privateKey, publicJwk: grandChildKey.publicJwk, iat: clock }),
+      pop: createPopJwt({ sub: `aauth:parent-agent+late@${DEFAULT_AGENT_DOMAIN}`, aud: issuer, privateKey: grandChildKey.privateKey, publicJwk: grandChildKey.publicJwk, iat: clock }),
       parentToken
-    }, { clientCert: laneClient });
+    }, { clientCert: parentAgentClient });
     assert.equal(expiredParentRes.status, 401);
     assert.match(expiredParentRes.body.error, /expired/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('AAUTH-07: enrollment allowlist map authorizes mapped locals and refuses unmapped ones', async () => {
+  const clock = 1_800_000_000;
+  const issuer = 'https://localhost:19448';
+  const aauth = agentProvider({
+    issuer,
+    enrollMap: { 'CN:other-service': ['mapped-worker'] },
+    now: () => clock
+  });
+  const enrollApp = createAauthEnrollServer({ aauth, tls: MTLS });
+  const srv = await listenHttps(enrollApp);
+  const k = makeAgentKeypair();
+  const mappedSub = `aauth:mapped-worker@${DEFAULT_AGENT_DOMAIN}`;
+  const unmappedSub = `aauth:unmapped-worker@${DEFAULT_AGENT_DOMAIN}`;
+
+  try {
+    const ok = await httpsPostJson(srv.port, '/aauth/token', {
+      agent: mappedSub,
+      jwk: k.publicJwk,
+      pop: createPopJwt({ sub: mappedSub, aud: issuer, privateKey: k.privateKey, publicJwk: k.publicJwk, iat: clock })
+    }, { clientCert: otherLaneClient });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.sub, mappedSub);
+
+    const denied = await httpsPostJson(srv.port, '/aauth/token', {
+      agent: unmappedSub,
+      jwk: k.publicJwk,
+      pop: createPopJwt({ sub: unmappedSub, aud: issuer, privateKey: k.privateKey, publicJwk: k.publicJwk, iat: clock })
+    }, { clientCert: otherLaneClient });
+    assert.equal(denied.status, 403);
   } finally {
     await srv.close();
   }
@@ -561,7 +648,7 @@ test('lifecycle HTTPS returns 503 for discovery and enrollment when issuer is un
       agent: 'doc-reviewer',
       jwk: k.publicJwk,
       pop: 'unused'
-    }, { clientCert: laneClient });
+    }, { clientCert: docReviewerClient });
     assert.equal(tokRes.status, 503);
     assert.match(tokRes.body.error, /AAUTH_PROVIDER_ISSUER/);
   } finally {

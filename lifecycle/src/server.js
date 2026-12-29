@@ -99,10 +99,14 @@ const caFile = process.env.NODE_EXTRA_CA_CERTS || '';
 const tlsKey = fs.readFileSync(keyFile);
 const tlsCert = fs.readFileSync(certFile);
 const tlsCa = caFile && fs.existsSync(caFile) ? fs.readFileSync(caFile) : null;
+const aauthEnrollPort = Number(process.env.AAUTH_ENROLL_PORT || 8444);
+const aauthEnrollActive = Boolean(tlsCa && aauthEnrollPort > 0);
 const aauth = agentProvider({
   issuer: process.env.AAUTH_PROVIDER_ISSUER || '',
-  tokenEndpoint: process.env.AAUTH_TOKEN_ENDPOINT || '',
+  // Advertise token_endpoint only when the strict-mTLS enrollment listener actually starts.
+  tokenEndpoint: aauthEnrollActive ? (process.env.AAUTH_TOKEN_ENDPOINT || '') : '',
   agentDomain: process.env.AAUTH_PROVIDER_DOMAIN || process.env.RE_AAUTH_PROVIDER_DOMAIN || 'agents.realityengine.local',
+  enrollMapFile: process.env.AAUTH_ENROLL_MAP_FILE || '',
   keyFile: `${dataDir}/aauth-provider-keys.json`
 });
 const log = eventLog({ file: logFile });
@@ -165,8 +169,7 @@ server.listen(Number(process.env.PORT || 8443), '0.0.0.0');
 
 // Strict-mTLS AAuth enrollment listener (AAUTH-07/08): requires a lane CA
 // client certificate at the TLS 1.3 handshake layer.
-const aauthEnrollPort = Number(process.env.AAUTH_ENROLL_PORT || 8444);
-if (tlsCa && aauthEnrollPort > 0) {
+if (aauthEnrollActive) {
   const enrollServer = createAauthEnrollServer({
     aauth,
     tls: { key: tlsKey, cert: tlsCert, ca: tlsCa },

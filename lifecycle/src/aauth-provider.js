@@ -18,9 +18,110 @@ export const DEFAULT_AGENT_DOMAIN = 'agents.realityengine.local';
 export const DEFAULT_OVERLAP_SECONDS = 86_400; // 24 h max agent token TTL (AAUTH_PROFILE §2.1)
 export const DEFAULT_TOKEN_TTL_SECONDS = 3_600;
 export const MAX_TOKEN_TTL_SECONDS = 86_400;
-export const POP_SKEW_SECONDS = 30;
+export const DEFAULT_POP_SKEW_SECONDS = 60; // Owner ruling 2026-12-29: ±60 s default, dynamically configurable
+export const POP_SKEW_SECONDS = DEFAULT_POP_SKEW_SECONDS;
 export const AGENT_TOKEN_TYP = 'aa-agent+jwt';
 export const POP_TOKEN_TYP = 'aauth-pop+jwt';
+
+const DISCRIMINATOR_RE = /^[A-Za-z0-9._-]+$/;
+
+function resolveConfiguredSkewSeconds(explicit) {
+  if (explicit !== undefined && explicit !== null && explicit !== '') {
+    const n = Number(explicit);
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new Error(`invalid AAuth signature/PoP window seconds: ${explicit}`);
+    }
+    return n;
+  }
+  const envRaw = String(process.env.RE_AAUTH_SIGNATURE_WINDOW_SECONDS || '').trim();
+  if (!envRaw) return DEFAULT_POP_SKEW_SECONDS;
+  const n = Number(envRaw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`invalid RE_AAUTH_SIGNATURE_WINDOW_SECONDS: ${envRaw}`);
+  }
+  return n;
+}
+
+// Parse peer certificate principals (URI SANs, DNS SANs, CN, SHA-256 fingerprint)
+// used to bind mTLS enrollment to an authorized AAuth agent subject (AAUTH-07 / D3).
+export function parsePeerPrincipals(peerCert) {
+  const uris = [];
+  const dns = [];
+  if (peerCert && typeof peerCert.subjectaltname === 'string') {
+    for (const part of peerCert.subjectaltname.split(',')) {
+      const item = part.trim();
+      if (item.startsWith('URI:')) uris.push(item.slice(4).trim());
+      else if (item.startsWith('DNS:')) dns.push(item.slice(4).trim());
+    }
+  }
+  const cn = typeof peerCert?.subject?.CN === 'string' ? peerCert.subject.CN.trim() : '';
+  const fingerprint256 = typeof peerCert?.fingerprint256 === 'string' ? peerCert.fingerprint256.trim() : '';
+  return { uris, dns, cn, fingerprint256 };
+}
+
+function loadEnrollMap(enrollMap, enrollMapFile) {
+  let raw = enrollMap || null;
+  if (!raw && enrollMapFile && fs.existsSync(enrollMapFile)) {
+    raw = JSON.parse(fs.readFileSync(enrollMapFile, 'utf8'));
+  }
+  if (!raw) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('AAuth enrollment map must be a JSON object mapping peer principal -> allowed agent list');
+  }
+  const normalized = new Map();
+  for (const [principal, allowed] of Object.entries(raw)) {
+    if (!Array.isArray(allowed) || !allowed.every((x) => typeof x === 'string' && x.trim())) {
+      throw new Error(`AAuth enrollment map entry for ${principal} must be a non-empty string array`);
+    }
+    normalized.set(principal, new Set(allowed.map((x) => x.trim())));
+  }
+  return normalized;
+}
+
+function authorizeEnrollmentPeer(peerCert, targetSub, enrollMap) {
+  if (!peerCert || typeof peerCert !== 'object' || !Object.keys(peerCert).length) {
+    throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
+  }
+  const parsedTarget = parseAgentIdentifier(targetSub);
+  if (!parsedTarget) throw new AAuthError(400, 'invalid target agent identifier');
+  const { uris, dns, cn, fingerprint256 } = parsePeerPrincipals(peerCert);
+
+  // 1. Direct certificate SAN URI match: `URI:aauth:<local>@<domain>`
+  if (uris.includes(targetSub)) return;
+
+  // 2. Explicit enrollment allowlist map (loaded like ROLES_FILE)
+  if (enrollMap) {
+    const candidateKeys = [
+      ...(fingerprint256 ? [fingerprint256, `SHA256:${fingerprint256}`] : []),
+      ...uris.map((u) => `URI:${u}`),
+      ...uris,
+      ...dns.map((d) => `DNS:${d}`),
+      ...dns,
+      ...(cn ? [`CN:${cn}`, cn] : [])
+    ];
+    for (const key of candidateKeys) {
+      const allowed = enrollMap.get(key);
+      if (allowed && (allowed.has(targetSub) || allowed.has(parsedTarget.local))) {
+        return;
+      }
+    }
+    throw new AAuthError(
+      403,
+      `mTLS peer certificate (CN=${cn || 'unknown'}) is not authorized by enrollment map to mint ${targetSub}`
+    );
+  }
+
+  // 3. Default direct binding (no enrollMap): peer certificate DNS SAN or CN
+  //    must match the target agent's local name exactly.
+  if (dns.includes(parsedTarget.local) || (cn && cn === parsedTarget.local)) {
+    return;
+  }
+
+  throw new AAuthError(
+    403,
+    `mTLS peer certificate (CN=${cn || 'unknown'}) is not authorized to mint ${targetSub}`
+  );
+}
 
 // Agent identifier grammar per AAuth draft 00 §5.2 / §11.1.1 (matching the
 // AAUTH-03 community vectors): `aauth:<local>@<domain>` where `<local>` is
@@ -217,11 +318,16 @@ export function agentProvider({
   agentDomain = DEFAULT_AGENT_DOMAIN,
   keyFile = '',
   overlapSeconds = DEFAULT_OVERLAP_SECONDS,
+  popSkewSeconds = undefined,
+  enrollMap = null,
+  enrollMapFile = '',
   now = () => Math.floor(Date.now() / 1000)
 } = {}) {
   const resolvedIssuer = resolveHttpsUrl(issuer, 'AAuth provider issuer');
   const resolvedTokenEndpoint = resolveHttpsUrl(tokenEndpoint, 'AAuth token endpoint');
   const resolvedDomain = resolveAgentDomain(agentDomain);
+  const resolvedSkew = resolveConfiguredSkewSeconds(popSkewSeconds);
+  const resolvedEnrollMap = loadEnrollMap(enrollMap, enrollMapFile);
   const overlap = Number(overlapSeconds);
   if (!Number.isFinite(overlap) || overlap < 0) {
     throw new Error(`invalid AAuth key rotation overlapSeconds: ${overlapSeconds}`);
@@ -329,13 +435,15 @@ export function agentProvider({
     if (header.typ !== POP_TOKEN_TYP) {
       throw new AAuthError(401, `proof-of-possession typ must be ${POP_TOKEN_TYP}`);
     }
-    if (payload.aud !== resolvedIssuer) {
+    const audValid = payload.aud === resolvedIssuer
+      || (resolvedTokenEndpoint && payload.aud === resolvedTokenEndpoint);
+    if (!audValid) {
       throw new AAuthError(401, 'proof-of-possession aud does not match provider issuer');
     }
     if (payload.sub !== expectedSub) {
       throw new AAuthError(401, 'proof-of-possession sub does not match requested agent');
     }
-    if (!Number.isInteger(payload.iat) || Math.abs(t - payload.iat) > POP_SKEW_SECONDS) {
+    if (!Number.isInteger(payload.iat) || Math.abs(t - payload.iat) > resolvedSkew) {
       throw new AAuthError(401, 'proof-of-possession iat outside allowed clock skew');
     }
     if (typeof payload.jti !== 'string' || !payload.jti.trim()) {
@@ -349,7 +457,7 @@ export function agentProvider({
     if (seenPopJtis.has(replayKey)) {
       throw new AAuthError(401, 'proof-of-possession jti replay detected');
     }
-    seenPopJtis.set(replayKey, t + POP_SKEW_SECONDS * 2);
+    seenPopJtis.set(replayKey, t + resolvedSkew * 2);
   }
 
   function verifyAgentToken(token) {
@@ -402,7 +510,7 @@ export function agentProvider({
     if (payload.exp <= t) {
       throw new AAuthError(401, 'agent token expired');
     }
-    if (payload.iat > t + POP_SKEW_SECONDS) {
+    if (payload.iat > t + resolvedSkew) {
       throw new AAuthError(401, 'agent token iat is in the future');
     }
     if (!payload.cnf || typeof payload.cnf !== 'object' || !payload.cnf.jwk) {
@@ -428,54 +536,96 @@ export function agentProvider({
   }
 
   // Issue an aa-agent+jwt (AAUTH-07) or depth-1 clone sub-agent token (AAUTH-08).
-  // Caller MUST enforce lane mTLS client-certificate verification before calling.
+  // Caller MUST pass the mTLS-verified `peerCert`; issuance binds the requested
+  // subject to the peer certificate (SAN URI / DNS / CN or enrollMap) and for
+  // sub-agents enforces `<parent-local>+<discriminator>@<parent-domain>` per
+  // AAuth draft 00 §5.2.
   function issueAgentToken({
     agent,
+    discriminator = null,
     jwk,
     pop,
     ttlSeconds = DEFAULT_TOKEN_TTL_SECONDS,
-    parentToken = null
+    parentToken = null,
+    peerCert = null
   } = {}) {
     if (!resolvedIssuer) {
       throw new AAuthError(503, 'AAuth provider issuer not configured (set AAUTH_PROVIDER_ISSUER)');
     }
     const t = now();
-    const sub = normalizeAgentSubject(agent, resolvedDomain);
-    const normalizedJwk = normalizeSubmittedJwk(jwk);
-
     const ttl = ttlSeconds === undefined || ttlSeconds === null ? DEFAULT_TOKEN_TTL_SECONDS : Number(ttlSeconds);
     if (!Number.isInteger(ttl) || ttl <= 0 || ttl > MAX_TOKEN_TTL_SECONDS) {
       throw new AAuthError(400, `ttlSeconds must be an integer between 1 and ${MAX_TOKEN_TTL_SECONDS}`);
     }
 
-    // Verify caller holds the private key for `jwk` before minting.
-    verifyPop(pop, sub, normalizedJwk, t);
-
     let parentSub = null;
+    let sub;
     let exp = t + ttl;
+    const hasParent = parentToken !== null && parentToken !== undefined && parentToken !== '';
 
-    if (parentToken !== null && parentToken !== undefined && parentToken !== '') {
+    if (hasParent) {
       const parent = verifyAgentToken(parentToken);
       // AAUTH-08: depth-1 maximum — a sub-agent cannot spawn a depth-2 sub-agent.
       if (parent.payload.parent_agent !== undefined) {
         throw new AAuthError(403, 'sub-agent depth exceeds maximum of 1 (parent token is already a sub-agent)');
       }
+      const parentParsed = parseAgentIdentifier(parent.payload.sub);
+      if (!parentParsed || parentParsed.discriminator !== null) {
+        throw new AAuthError(403, 'sub-agent depth exceeds maximum of 1 (parent sub already has discriminator)');
+      }
+      parentSub = parent.payload.sub;
+
+      // Bind mTLS peer certificate to the parent's authorized subject.
+      authorizeEnrollmentPeer(peerCert, parentSub, resolvedEnrollMap);
+
+      // AAUTH-08 / draft 00 §5.2: sub-agent sub MUST be <parent-local>+<discriminator>@<parent-domain>.
+      if (discriminator !== null && discriminator !== undefined && discriminator !== '') {
+        const disc = String(discriminator).trim();
+        if (!DISCRIMINATOR_RE.test(disc)) {
+          throw new AAuthError(400, 'sub-agent discriminator must match [A-Za-z0-9._-]+');
+        }
+        sub = normalizeAgentSubject(`aauth:${parentParsed.local}+${disc}@${parentParsed.domain}`, resolvedDomain);
+      } else {
+        sub = normalizeAgentSubject(agent, resolvedDomain);
+        const childParsed = parseAgentIdentifier(sub);
+        if (
+          !childParsed
+          || childParsed.domain !== parentParsed.domain
+          || childParsed.discriminator === null
+          || childParsed.name !== parentParsed.local
+        ) {
+          throw new AAuthError(
+            403,
+            `sub-agent identifier must be derived from parent as aauth:${parentParsed.local}+<discriminator>@${parentParsed.domain}`
+          );
+        }
+      }
+
+      const normalizedJwk = normalizeSubmittedJwk(jwk);
       // AAUTH-08: clone must carry its own distinct Ed25519 keypair.
       const parentCnfKid = thumbprint(parent.payload.cnf.jwk);
       if (parentCnfKid === normalizedJwk.kid) {
         throw new AAuthError(403, 'sub-agent must use a distinct key from its parent agent');
       }
-      if (sub === parent.payload.sub) {
-        throw new AAuthError(400, 'sub-agent identifier must differ from parent_agent');
-      }
-      parentSub = parent.payload.sub;
+      // Verify caller holds the private key for `jwk` before minting.
+      verifyPop(pop, sub, normalizedJwk, t);
       // Bounded lifetime: child exp never exceeds parent exp (and <= 24 h).
       exp = Math.min(t + ttl, parent.payload.exp);
       if (exp <= t) {
         throw new AAuthError(401, 'parent agent token expired');
       }
+      return mintToken(sub, parentSub, normalizedJwk, t, exp);
     }
 
+    sub = normalizeAgentSubject(agent, resolvedDomain);
+    // Bind mTLS peer certificate to the requested top-level agent subject (AAUTH-07 / D3).
+    authorizeEnrollmentPeer(peerCert, sub, resolvedEnrollMap);
+    const normalizedJwk = normalizeSubmittedJwk(jwk);
+    verifyPop(pop, sub, normalizedJwk, t);
+    return mintToken(sub, null, normalizedJwk, t, exp);
+  }
+
+  function mintToken(sub, parentSub, normalizedJwk, t, exp) {
     const active = activeEntry();
     const jti = crypto.randomUUID();
     const payload = {
@@ -506,6 +656,7 @@ export function agentProvider({
     issuer: resolvedIssuer,
     tokenEndpoint: resolvedTokenEndpoint,
     agentDomain: resolvedDomain,
+    popSkewSeconds: resolvedSkew,
     get activeKid() { return state.activeKid; },
     metadata,
     jwks,

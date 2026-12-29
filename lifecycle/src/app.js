@@ -414,58 +414,6 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
           return send(200, meta);
         }
         if (req.method === 'GET' && path === '/.well-known/aauth-jwks.json') return send(200, aauth.jwks());
-        // AAuth Agent Provider token enrollment (AAUTH-07/08, D1–D4):
-        // authenticates enrolling agents via the lane mTLS client certificate
-        // (verified against the install CA) plus Ed25519 proof-of-possession,
-        // never via a Bearer service token.
-        if (req.method === 'POST' && path === '/aauth/token') {
-          if (!req.socket?.authorized) {
-            throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
-          }
-          const peerCert = typeof req.socket.getPeerCertificate === 'function'
-            ? req.socket.getPeerCertificate()
-            : null;
-          if (!peerCert || !Object.keys(peerCert).length) {
-            throw new AAuthError(401, 'mTLS lane client certificate required for AAuth agent enrollment');
-          }
-          const raw = Buffer.concat(chunks);
-          let body = {};
-          if (chunks.length) {
-            try { body = JSON.parse(raw.toString()); } catch { throw new HttpError(400, 'invalid JSON'); }
-          }
-          need(body && typeof body === 'object' && !Array.isArray(body), 400, 'JSON object required');
-          const parentToken = body.parentToken ?? req.headers['x-aauth-parent-token'] ?? null;
-          const issued = aauth.issueAgentToken({
-            agent: body.agent,
-            jwk: body.jwk,
-            pop: body.pop,
-            ttlSeconds: body.ttlSeconds,
-            parentToken
-          });
-          // Audit issuance without ever logging raw tokens or private keys.
-          const ev = log.append({
-            type: 'aauth.token.issued',
-            sub: issued.sub,
-            ...(issued.parent_agent ? { parentAgent: issued.parent_agent } : {}),
-            jti: issued.jti,
-            kid: issued.kid,
-            cnfKid: issued.cnf_kid,
-            peerCn: peerCert.subject?.CN || null,
-            iat: issued.iat,
-            exp: issued.exp
-          });
-          eventOut?.(ev);
-          return send(200, {
-            token: issued.token,
-            token_type: issued.token_type,
-            expires_in: issued.expires_in,
-            sub: issued.sub,
-            ...(issued.parent_agent ? { parent_agent: issued.parent_agent } : {}),
-            jti: issued.jti,
-            iat: issued.iat,
-            exp: issued.exp
-          });
-        }
         // The workflow in aggregate, for Prometheus (metrics.js): it names no
         // frame, asset or person, so it needs no sign-in, as /health does not.
         if (req.method === 'GET' && path === '/metrics') {
@@ -572,13 +520,17 @@ export function createAauthEnrollServer({ aauth, tls, log = eventLog(), eventOut
           try { body = JSON.parse(raw.toString()); } catch { throw new HttpError(400, 'invalid JSON'); }
         }
         need(body && typeof body === 'object' && !Array.isArray(body), 400, 'JSON object required');
-        const parentToken = body.parentToken ?? req.headers['x-aauth-parent-token'] ?? null;
+        const parentToken = body.parentToken ?? body.parent_agent ?? req.headers['x-aauth-parent-token'] ?? null;
+        const submittedJwk = body.jwk ?? body.cnf?.jwk;
+        const ttlVal = body.ttlSeconds ?? body.ttl;
         const issued = aauth.issueAgentToken({
           agent: body.agent,
-          jwk: body.jwk,
+          discriminator: body.discriminator ?? null,
+          jwk: submittedJwk,
           pop: body.pop,
-          ttlSeconds: body.ttlSeconds,
-          parentToken
+          ttlSeconds: ttlVal,
+          parentToken,
+          peerCert
         });
         const ev = log.append({
           type: 'aauth.token.issued',
