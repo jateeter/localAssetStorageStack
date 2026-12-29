@@ -630,16 +630,20 @@ test('AAUTH-08: depth-1 sub-agent tokens require distinct key, bound TTL, and re
 test('AAUTH-07: enrollment allowlist map authorizes mapped locals and refuses unmapped ones', async () => {
   const clock = 1_800_000_000;
   const issuer = 'https://localhost:19448';
+  const mappedSub = `aauth:mapped-worker@${DEFAULT_AGENT_DOMAIN}`;
+  const unmappedSub = `aauth:unmapped-worker@${DEFAULT_AGENT_DOMAIN}`;
   const aauth = agentProvider({
     issuer,
-    enrollMap: { 'CN:other-service': ['mapped-worker'] },
+    enrollMap: { 'CN:other-service': [mappedSub] },
     now: () => clock
   });
   const enrollApp = createAauthEnrollServer({ aauth, tls: MTLS });
   const srv = await listenHttps(enrollApp);
   const k = makeAgentKeypair();
-  const mappedSub = `aauth:mapped-worker@${DEFAULT_AGENT_DOMAIN}`;
-  const unmappedSub = `aauth:unmapped-worker@${DEFAULT_AGENT_DOMAIN}`;
+
+  // Bare keys or bare local names in enrollMap are refused at startup (lass#81 follow-up).
+  assert.throws(() => agentProvider({ issuer, enrollMap: { 'other-service': [mappedSub] } }), /prefix/);
+  assert.throws(() => agentProvider({ issuer, enrollMap: { 'CN:other-service': ['mapped-worker'] } }), /full aauth/);
 
   try {
     const ok = await httpsPostJson(srv.port, '/aauth/token', {

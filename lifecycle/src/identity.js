@@ -127,7 +127,9 @@ function checkRoles(webId, roles) {
 // starter: a Perception Engine starting K-line frames with the shared key (an
 // oracle). An instance's sole-use starter key is configured apart
 // (starterTokens), bound to its instance UUID (RealityEngine_CI#972).
-export const SERVICE_ROLES = ['admin', 'registrar', 'engine', 'egress', 'starter', 'guardian'];
+// aauth-policy: Manager's narrow Settings › AAuth verification role
+// (AAUTH_PROFILE §5.5), limited to GET/PUT /aauth/verification-policy.
+export const SERVICE_ROLES = ['admin', 'registrar', 'engine', 'egress', 'starter', 'guardian', 'aauth-policy'];
 export const MIN_SERVICE_TOKEN = 32;
 
 export function serviceTokens(tokens) {

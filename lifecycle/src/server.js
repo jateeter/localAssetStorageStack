@@ -22,6 +22,7 @@ const fail = (message) => { console.error(message); process.exit(1); };
 // boundary) records GOV10's decisions, guardian (Manager's ACS Guardian)
 // registers asks for review. People sign in with
 // Solid-OIDC; agents carry capability tokens.
+const readTokenFile = (file) => (file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '');
 const tokens = {
   admin: process.env.ADMIN_TOKEN,
   registrar: process.env.REGISTRAR_TOKEN,
@@ -30,7 +31,9 @@ const tokens = {
   // Manager's ACS Guardian registers asks for review (asks.js, #77).
   guardian: process.env.GUARDIAN_TOKEN,
   // The shared starter key: an oracle PE starting K-line frames (RealityEngine_CI#972).
-  starter: process.env.STARTER_TOKEN
+  starter: process.env.STARTER_TOKEN,
+  // Manager's narrow Settings › AAuth verification role (AAUTH_PROFILE §5.5).
+  'aauth-policy': readTokenFile(process.env.AAUTH_POLICY_TOKEN_FILE) || process.env.AAUTH_POLICY_TOKEN
 };
 if (!Object.values(tokens).some(Boolean) || Object.values(tokens).some((t) => t && Buffer.byteLength(t) < MIN_SERVICE_TOKEN)) {
   fail(`Configure ADMIN_TOKEN, REGISTRAR_TOKEN and ENGINE_TOKEN (at least ${MIN_SERVICE_TOKEN} bytes each)`);

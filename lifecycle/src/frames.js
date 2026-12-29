@@ -85,6 +85,7 @@ export function mountFrames(ctx) {
   // An agent reaches only its own frame, and only for the step it was given.
   const agentFrame = (principal, fid, scope) => {
     if (principal.kind !== 'agent') return false;
+    need(principal.capability, 403, 'AAuth agents reach frames through a capability (AAUTH-12)');
     need(principal.capability.frm === fid, 403, 'capability is for another frame');
     need(principal.capability.scope.split(' ').includes(scope), 403, `capability lacks ${scope}`);
     return true;
@@ -542,7 +543,7 @@ export function mountFrames(ctx) {
     return [200, { uri: doc.uri, revision: pinned.revision, sha256: pinned.hash, etag: pinned.etag, receipt: r.id }];
   });
   function frameDocument(principal, url, scope) {
-    need(principal.kind === 'agent' && principal.capability.frm, 403, 'the pod proxy serves agents acting on a frame');
+    need(principal.kind === 'agent' && principal.capability?.frm, 403, 'the pod proxy serves agents acting on a frame');
     need(typeof url === 'string' && url, 400, 'url required');
     const f = frame(principal.capability.frm);
     open(f);
