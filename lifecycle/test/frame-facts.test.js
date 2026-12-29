@@ -47,6 +47,7 @@ test.before(async () => {
   server = createApp({
     voterKeys: TEST_VOTER_KEYS,
     tokens, podOrigin: CSS.slice(0, -1), rolesFile, capabilities: capabilityIssuer(), pod: pod.client, link,
+    allowLegacyBearerCapability: true,
     log: eventLog({ file: path.join(dir, 'events.jsonl') }),
     verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }),
     tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }

@@ -38,6 +38,7 @@ test.before(async () => {
   log = eventLog({ file: path.join(registryDir, 'events.jsonl') });
   server = createApp({ tokens, voterKeys: TEST_VOTER_KEYS, podOrigin: 'https://assets-css.localhost:13443', registryFile, rolesFile, capabilities,
     pod: pod.client, receipts, log,
+    allowLegacyBearerCapability: true,
     verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;

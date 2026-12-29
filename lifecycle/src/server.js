@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createAauthEnrollServer, createApp, Store } from './app.js';
 import { MIN_SERVICE_TOKEN, capabilityIssuer, serviceIdentity, solidOidcVerifier } from './identity.js';
 import { agentProvider } from './aauth-provider.js';
+import { aauthResource } from './aauth-resource.js';
 import { IntegrityError, eventLog, podClient, receiptSigner } from './integrity.js';
 import { engineLink } from './engines.js';
 import { inboxClient } from './inbox.js';
@@ -128,6 +129,7 @@ const server = createApp({
   rolesFile: process.env.ROLES_FILE || '',
   capabilities: capabilityIssuer({ keyFile: `${dataDir}/capability-key.pem` }),
   aauth,
+  aauthRes: aauthResource({ aauthProvider: aauth, accessKeyFile: `${dataDir}/aauth-access-key.pem` }),
   identityStatus: () => identityState,
   // Pod reads and writes go through the service's own DPoP identity; until it
   // is provisioned, they answer 503 rather than fail opaquely.

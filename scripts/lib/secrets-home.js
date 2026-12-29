@@ -36,9 +36,10 @@ export const REPO = 'localAssetStorageStack';
 // and every token the lifecycle takes.
 export const MIGRATED_TOKEN_KEYS = ['ADMIN_TOKEN', 'REGISTRAR_TOKEN', 'ENGINE_TOKEN'];
 // STARTER_TOKEN, the shared starter key of K-line frames (RealityEngine_CI#972),
-// is appended to an existing home as EGRESS_TOKEN was, and so is GUARDIAN_TOKEN,
-// Manager's ACS Guardian's token for registering asks (#77).
-export const TOKEN_KEYS = [...MIGRATED_TOKEN_KEYS, 'EGRESS_TOKEN', 'STARTER_TOKEN', 'GUARDIAN_TOKEN'];
+// is appended to an existing home as EGRESS_TOKEN was, and so are GUARDIAN_TOKEN
+// (Manager's ACS Guardian, #77) and AAUTH_POLICY_TOKEN (Manager's narrow
+// Settings › AAuth verification role, #82 / AAUTH_PROFILE §5.5).
+export const TOKEN_KEYS = [...MIGRATED_TOKEN_KEYS, 'EGRESS_TOKEN', 'STARTER_TOKEN', 'GUARDIAN_TOKEN', 'AAUTH_POLICY_TOKEN'];
 
 export function secretsHome(env = process.env) {
   const base = env.RE_SECRETS_DIR

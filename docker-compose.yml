@@ -111,6 +111,10 @@ services:
       EGRESS_TOKEN: ${EGRESS_TOKEN:-}
       # Manager's ACS Guardian's token, for registering asks (#77).
       GUARDIAN_TOKEN: ${GUARDIAN_TOKEN:-}
+      # Manager's narrow Settings › AAuth verification role (#82, AAUTH_PROFILE §5.5).
+      AAUTH_POLICY_TOKEN: ${AAUTH_POLICY_TOKEN:-}
+      # D5 (AAUTH-12): legacy Bearer step capability is retired (off by default).
+      AAUTH_ALLOW_LEGACY_BEARER_CAPABILITY: ${AAUTH_ALLOW_LEGACY_BEARER_CAPABILITY:-false}
       # K-line frames (RealityEngine_CI#972): the shared starter key (an oracle
       # PE), each instance's sole-use key (a secret, by instance UUID), each
       # instance's pod and WebID, the preparer fallback, and the instance UUID

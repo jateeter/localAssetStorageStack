@@ -37,6 +37,7 @@ let server, base, receipts, capabilities;
 const start = async () => {
   server = createApp({
     tokens, store: new Store(stateFile), receipts, log: eventLog({ file: logFile }), rolesFile, capabilities,
+    allowLegacyBearerCapability: true,
     verifyPerson: solidOidcVerifier({ issuers: [CSS], fetchJson: issuer.fetchJson }),
     tls: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }
   });
