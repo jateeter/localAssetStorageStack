@@ -89,7 +89,10 @@ function authorizeEnrollmentPeer(peerCert, targetSub, enrollMap) {
   // 1. Direct certificate SAN URI match: `URI:aauth:<local>@<domain>`
   if (uris.includes(targetSub)) return;
 
-  // 2. Explicit enrollment allowlist map (loaded like ROLES_FILE)
+  // 2. Explicit enrollment allowlist map (loaded like ROLES_FILE).
+  //    Never fall back to raw DNS SAN or CN: lane certificates share DNS SANs
+  //    such as `host.docker.internal` across services, so enrollment requires
+  //    either an explicit `URI:aauth:...` SAN or an allowlist map entry.
   if (enrollMap) {
     const candidateKeys = [
       ...(fingerprint256 ? [fingerprint256, `SHA256:${fingerprint256}`] : []),
@@ -105,21 +108,11 @@ function authorizeEnrollmentPeer(peerCert, targetSub, enrollMap) {
         return;
       }
     }
-    throw new AAuthError(
-      403,
-      `mTLS peer certificate (CN=${cn || 'unknown'}) is not authorized by enrollment map to mint ${targetSub}`
-    );
-  }
-
-  // 3. Default direct binding (no enrollMap): peer certificate DNS SAN or CN
-  //    must match the target agent's local name exactly.
-  if (dns.includes(parsedTarget.local) || (cn && cn === parsedTarget.local)) {
-    return;
   }
 
   throw new AAuthError(
     403,
-    `mTLS peer certificate (CN=${cn || 'unknown'}) is not authorized to mint ${targetSub}`
+    `mTLS peer certificate (CN=${cn || 'unknown'}) is not authorized to mint ${targetSub} (requires URI:aauth SAN or enrollMap entry)`
   );
 }
 

@@ -71,9 +71,28 @@ function signLeaf(caKey, caCert, prefix, cn, san) {
 }
 
 const lane = makeCaAndLeaf('lane', 're-lane-ca', 'lifecycle', 'IP:127.0.0.1,DNS:localhost');
-const docReviewerClient = signLeaf(lane.caKey, lane.caCert, 'doc-reviewer', 'doc-reviewer', 'DNS:doc-reviewer');
-const parentAgentClient = signLeaf(lane.caKey, lane.caCert, 'parent-agent', 'parent-agent', 'DNS:parent-agent');
-const otherLaneClient = signLeaf(lane.caKey, lane.caCert, 'other-service', 'other-service', 'DNS:other-service');
+const docReviewerClient = signLeaf(
+  lane.caKey,
+  lane.caCert,
+  'doc-reviewer',
+  'doc-reviewer',
+  `DNS:doc-reviewer,URI:aauth:doc-reviewer@${DEFAULT_AGENT_DOMAIN}`
+);
+const parentAgentClient = signLeaf(
+  lane.caKey,
+  lane.caCert,
+  'parent-agent',
+  'parent-agent',
+  `DNS:parent-agent,URI:aauth:parent-agent@${DEFAULT_AGENT_DOMAIN}`
+);
+const sharedDnsOnlyClient = signLeaf(
+  lane.caKey,
+  lane.caCert,
+  'shared-dns-only',
+  'doc-reviewer',
+  'DNS:doc-reviewer,DNS:host.docker.internal'
+);
+const otherLaneClient = signLeaf(lane.caKey, lane.caCert, 'other-service', 'other-service', 'DNS:other-service,DNS:host.docker.internal');
 const uriBoundClient = signLeaf(
   lane.caKey,
   lane.caCert,
@@ -358,6 +377,17 @@ test('AAUTH-07: strict-mTLS POST /aauth/token requires lane mTLS + PoP and mints
     }, { clientCert: otherLaneClient });
     assert.equal(wrongPeerRes.status, 403);
     assert.match(wrongPeerRes.body.error, /not authorized/);
+
+    // 2d. No-map DNS/CN fallback is forbidden: a lane cert carrying matching CN/DNS
+    //     (e.g. shared DNS:host.docker.internal) WITHOUT a URI:aauth SAN or enrollMap
+    //     entry MUST be refused 403.
+    const dnsOnlyRes = await httpsPostJson(enroll.port, '/aauth/token', {
+      agent: 'doc-reviewer',
+      jwk: agentKey.publicJwk,
+      pop: makePop({ jti: 'pop-dns-only' })
+    }, { clientCert: sharedDnsOnlyClient });
+    assert.equal(dnsOnlyRes.status, 403);
+    assert.match(dnsOnlyRes.body.error, /URI:aauth SAN or enrollMap/);
 
     // 3. Valid lane mTLS cert matching doc-reviewer + valid PoP (within default ±60s window) -> 200 aa-agent+jwt
     const pop1 = makePop({ jti: 'pop-jti-1', iat: clock - 59 });
