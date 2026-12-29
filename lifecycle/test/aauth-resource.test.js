@@ -387,8 +387,40 @@ test('AAUTH-11: lifecycle HTTPS serves /.well-known/aauth-resource.json, verifie
     assert.equal(futureRes.status, 401);
     assert.equal(futureRes.headers['signature-error'], 'error=clock_skew');
 
-    // 9. Dynamic config (owner ruling 2026-12-29): widening window + toggling requireNonce/requireAlg
-    aauthRes.setConfig({ signatureWindowSeconds: 120, requireNonce: true, requireAlg: true });
+    // 9. Dynamic config via PUT /aauth/verification-policy (AAUTH_PROFILE §5.5):
+    //    admin-only, enforces [1, 3600] bounds (400 keeps current policy), updates resource metadata immediately.
+    const nonAdminPolicy = await httpsRequest(srv.port, {
+      method: 'PUT',
+      reqPath: '/aauth/verification-policy',
+      headers: { authorization: `Bearer ${TOKENS.registrar}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ signatureWindowSeconds: 120 })
+    });
+    assert.equal(nonAdminPolicy.status, 403);
+
+    const outOfBoundsPolicy = await httpsRequest(srv.port, {
+      method: 'PUT',
+      reqPath: '/aauth/verification-policy',
+      headers: { authorization: `Bearer ${TOKENS.admin}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ signatureWindowSeconds: 3601 })
+    });
+    assert.equal(outOfBoundsPolicy.status, 400);
+    assert.equal(aauthRes.getConfig().signatureWindowSeconds, 60);
+
+    const putPolicy = await httpsRequest(srv.port, {
+      method: 'PUT',
+      reqPath: '/aauth/verification-policy',
+      headers: { authorization: `Bearer ${TOKENS.admin}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ signatureWindowSeconds: 120, requireNonce: true, requireAlg: true })
+    });
+    assert.equal(putPolicy.status, 200);
+    assert.deepEqual(putPolicy.body, { signatureWindowSeconds: 120, requireNonce: true, requireAlg: true });
+    const getPolicy = await httpsRequest(srv.port, {
+      method: 'GET',
+      reqPath: '/aauth/verification-policy',
+      headers: { authorization: `Bearer ${TOKENS.admin}` }
+    });
+    assert.equal(getPolicy.status, 200);
+    assert.deepEqual(getPolicy.body, { signatureWindowSeconds: 120, requireNonce: true, requireAlg: true });
     const metaAfter = await httpsRequest(srv.port, { reqPath: '/.well-known/aauth-resource.json' });
     assert.equal(metaAfter.body.signature_window, 120);
 

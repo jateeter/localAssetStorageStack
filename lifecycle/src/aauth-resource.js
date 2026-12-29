@@ -18,6 +18,8 @@ import { decode, thumbprint, validatePublicJwk, verify } from './jose.js';
 import { AGENT_TOKEN_TYP, MAX_TOKEN_TTL_SECONDS, isValidAgentIdentifier } from './aauth-provider.js';
 
 export const DEFAULT_SIGNATURE_WINDOW_SECONDS = 60;
+export const MIN_SIGNATURE_WINDOW_SECONDS = 1;
+export const MAX_SIGNATURE_WINDOW_SECONDS = 3600;
 export const DEFAULT_SIGNATURE_LABEL = 'sig';
 export const RFC9421_ED25519_ALG = 'ed25519';
 
@@ -489,8 +491,8 @@ function parsePositiveIntEnv(name, fallback) {
   const raw = String(process.env[name] || '').trim();
   if (!raw) return fallback;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new Error(`invalid ${name}: ${raw}`);
+  if (!Number.isInteger(n) || n < MIN_SIGNATURE_WINDOW_SECONDS || n > MAX_SIGNATURE_WINDOW_SECONDS) {
+    throw new Error(`invalid ${name}: ${raw} (must be integer in [${MIN_SIGNATURE_WINDOW_SECONDS}, ${MAX_SIGNATURE_WINDOW_SECONDS}])`);
   }
   return n;
 }
@@ -537,8 +539,15 @@ export function aauthResource({
       ? Boolean(requireAlg)
       : parseBoolEnv('RE_AAUTH_REQUIRE_ALG', false)
   };
-  if (!Number.isInteger(config.signatureWindowSeconds) || config.signatureWindowSeconds <= 0) {
-    throw new Error(`invalid signatureWindowSeconds: ${config.signatureWindowSeconds}`);
+  if (
+    !Number.isInteger(config.signatureWindowSeconds)
+    || config.signatureWindowSeconds < MIN_SIGNATURE_WINDOW_SECONDS
+    || config.signatureWindowSeconds > MAX_SIGNATURE_WINDOW_SECONDS
+  ) {
+    throw new Error(
+      `invalid signatureWindowSeconds: ${config.signatureWindowSeconds} `
+      + `(must be integer in [${MIN_SIGNATURE_WINDOW_SECONDS}, ${MAX_SIGNATURE_WINDOW_SECONDS}])`
+    );
   }
 
   // Deduplicates seen `(sub, nonce)` entries for 2 × signatureWindowSeconds.
@@ -549,15 +558,42 @@ export function aauthResource({
   }
 
   function setConfig(patch = {}) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new AAuthResourceError('invalid_input', 'verification policy must be a JSON object', { status: 400 });
+    }
+    let nextWindow = config.signatureWindowSeconds;
+    let nextNonce = config.requireNonce;
+    let nextAlg = config.requireAlg;
     if (patch.signatureWindowSeconds !== undefined) {
       const n = Number(patch.signatureWindowSeconds);
-      if (!Number.isInteger(n) || n <= 0) {
-        throw new Error(`signatureWindowSeconds must be a positive integer: ${patch.signatureWindowSeconds}`);
+      if (
+        !Number.isInteger(n)
+        || n < MIN_SIGNATURE_WINDOW_SECONDS
+        || n > MAX_SIGNATURE_WINDOW_SECONDS
+      ) {
+        throw new AAuthResourceError(
+          'invalid_input',
+          `signatureWindowSeconds must be an integer in [${MIN_SIGNATURE_WINDOW_SECONDS}, ${MAX_SIGNATURE_WINDOW_SECONDS}]`,
+          { status: 400 }
+        );
       }
-      config.signatureWindowSeconds = n;
+      nextWindow = n;
     }
-    if (patch.requireNonce !== undefined) config.requireNonce = Boolean(patch.requireNonce);
-    if (patch.requireAlg !== undefined) config.requireAlg = Boolean(patch.requireAlg);
+    if (patch.requireNonce !== undefined) {
+      if (typeof patch.requireNonce !== 'boolean') {
+        throw new AAuthResourceError('invalid_input', 'requireNonce must be a boolean', { status: 400 });
+      }
+      nextNonce = patch.requireNonce;
+    }
+    if (patch.requireAlg !== undefined) {
+      if (typeof patch.requireAlg !== 'boolean') {
+        throw new AAuthResourceError('invalid_input', 'requireAlg must be a boolean', { status: 400 });
+      }
+      nextAlg = patch.requireAlg;
+    }
+    config.signatureWindowSeconds = nextWindow;
+    config.requireNonce = nextNonce;
+    config.requireAlg = nextAlg;
     return getConfig();
   }
 

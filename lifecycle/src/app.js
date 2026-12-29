@@ -412,6 +412,24 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         }
       : { kind: 'agent', principal: principal.capability.sub, frame: principal.capability.frm, continuation: principal.capability.knt })
     : { kind: principal.kind, webId: principal.webId, roles: principal.roles }]);
+  // Runtime AAuth verification policy (AAUTH_PROFILE §5.5, owner ruling 2026-12-29):
+  // admin/operator reads and pushes { signatureWindowSeconds, requireNonce, requireAlg }
+  // without restart; /.well-known/aauth-resource.json immediately reflects signature_window.
+  route('GET', '/aauth/verification-policy', ({ principal }) => {
+    allow(principal, 'admin');
+    return [200, resource.getConfig()];
+  });
+  route('PUT', '/aauth/verification-policy', ({ principal, body }) => {
+    allow(principal, 'admin');
+    const updated = resource.setConfig(body);
+    commit({
+      type: 'aauth.verification_policy.updated',
+      actor: actor(principal),
+      policy: updated,
+      at: now()
+    });
+    return [200, updated];
+  });
   route('GET', '/receipts/:id', ({ params }) => {
     const r = d().receipts[params.id];
     need(r, 404, 'receipt not found');
