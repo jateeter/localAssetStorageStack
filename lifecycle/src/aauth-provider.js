@@ -59,6 +59,8 @@ export function parsePeerPrincipals(peerCert) {
   return { uris, dns, cn, fingerprint256 };
 }
 
+const ENROLL_MAP_PREFIXES = ['SHA256:', 'URI:', 'DNS:', 'CN:'];
+
 function loadEnrollMap(enrollMap, enrollMapFile) {
   let raw = enrollMap || null;
   if (!raw && enrollMapFile && fs.existsSync(enrollMapFile)) {
@@ -66,12 +68,15 @@ function loadEnrollMap(enrollMap, enrollMapFile) {
   }
   if (!raw) return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('AAuth enrollment map must be a JSON object mapping peer principal -> allowed agent list');
+    throw new Error('AAuth enrollment map must be a JSON object mapping prefixed peer principal -> allowed full agent sub list');
   }
   const normalized = new Map();
   for (const [principal, allowed] of Object.entries(raw)) {
-    if (!Array.isArray(allowed) || !allowed.every((x) => typeof x === 'string' && x.trim())) {
-      throw new Error(`AAuth enrollment map entry for ${principal} must be a non-empty string array`);
+    if (!ENROLL_MAP_PREFIXES.some((p) => principal.startsWith(p) && principal.length > p.length)) {
+      throw new Error(`AAuth enrollment map key must use a prefix (${ENROLL_MAP_PREFIXES.join(', ')}): ${principal}`);
+    }
+    if (!Array.isArray(allowed) || !allowed.every((x) => typeof x === 'string' && isValidAgentIdentifier(x.trim()))) {
+      throw new Error(`AAuth enrollment map entry for ${principal} must list valid full aauth:<local>@<domain> identifiers`);
     }
     normalized.set(principal, new Set(allowed.map((x) => x.trim())));
   }
@@ -89,22 +94,18 @@ function authorizeEnrollmentPeer(peerCert, targetSub, enrollMap) {
   // 1. Direct certificate SAN URI match: `URI:aauth:<local>@<domain>`
   if (uris.includes(targetSub)) return;
 
-  // 2. Explicit enrollment allowlist map (loaded like ROLES_FILE).
-  //    Never fall back to raw DNS SAN or CN: lane certificates share DNS SANs
-  //    such as `host.docker.internal` across services, so enrollment requires
-  //    either an explicit `URI:aauth:...` SAN or an allowlist map entry.
+  // 2. Explicit enrollment allowlist map (loaded like ROLES_FILE), matched only
+  //    on prefixed keys (`SHA256:`, `URI:`, `DNS:`, `CN:`) and full `sub` values.
   if (enrollMap) {
     const candidateKeys = [
-      ...(fingerprint256 ? [fingerprint256, `SHA256:${fingerprint256}`] : []),
+      ...(fingerprint256 ? [`SHA256:${fingerprint256}`] : []),
       ...uris.map((u) => `URI:${u}`),
-      ...uris,
       ...dns.map((d) => `DNS:${d}`),
-      ...dns,
-      ...(cn ? [`CN:${cn}`, cn] : [])
+      ...(cn ? [`CN:${cn}`] : [])
     ];
     for (const key of candidateKeys) {
       const allowed = enrollMap.get(key);
-      if (allowed && (allowed.has(targetSub) || allowed.has(parsedTarget.local))) {
+      if (allowed && allowed.has(targetSub)) {
         return;
       }
     }

@@ -16,6 +16,7 @@ import { mountAsks } from './asks.js';
 import { IntegrityError, eventLog, receiptSigner, verifyReceipt } from './integrity.js';
 import { AuthError, capabilityIssuer, isCapability, roleList, serviceTokens, solidOidcVerifier } from './identity.js';
 import { AAuthError, agentProvider } from './aauth-provider.js';
+import { AAuthResourceError, aauthResource } from './aauth-resource.js';
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const id = (p) => `${p}-${crypto.randomUUID()}`;
@@ -135,9 +136,13 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // Cryptographic HMAC-SHA256 voter keys (Map<instanceUuid, Buffer> or hex object)
   // used by evaluateFrameEntryPolicy to verify 5-of-5 CI#929 signatures on POST /frames.
   voterKeys = null,
-  // AAuth Agent Provider (AAUTH-06, D1/D2): discovery metadata, Ed25519 JWKS,
-  // and key rotation with overlap window.
-  aauth = agentProvider() }) {
+  // AAuth Agent Provider (AAUTH-06/07/08, D1/D2): discovery metadata, Ed25519
+  // JWKS, key rotation with overlap window, and mTLS token issuance.
+  aauth = agentProvider(),
+  // AAuth Resource Role (AAUTH-11): RFC 9421 + Signature-Key (jwt) request
+  // verifier, 401 challenge headers, and /.well-known/aauth-resource.json.
+  aauthRes = null }) {
+  const resource = aauthRes || aauthResource({ aauthProvider: aauth });
   engineCheck ||= link.configured ? (e, t) => link.carries(e, t) : async () => 'unchecked';
   const d = () => store.d;
   const receipt = (type, body) => {
@@ -146,7 +151,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
     return r;
   };
   // Who did it, for the history.
-  const actor = (p) => (p.kind === 'person' ? p.webId : p.kind === 'agent' ? `${p.capability.sub}:${p.capability.frm}` : p.roles[0]);
+  const actor = (p) => (p.kind === 'person' ? p.webId : p.kind === 'agent' ? (p.aauth ? p.aauth.sub : `${p.capability.sub}:${p.capability.frm}`) : p.roles[0]);
   // The history first (fsynced), then the state snapshot: a crash between the
   // two leaves an event the snapshot lacks, never a change with no history.
   // Frames a change touched, so their lanes are re-pushed before it is answered.
@@ -187,8 +192,21 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   const rules = enactReviewRules({ d, loaded: reviewRulesLoaded });
 
   // Resolves the caller to one principal: { kind: 'service', roles: [role] },
-  // { kind: 'person', webId, roles } or { kind: 'agent', capability }.
-  const authenticate = async (req, path) => {
+  // { kind: 'person', webId, roles } or { kind: 'agent', roles, aauth?, capability? }.
+  const authenticate = async (req, path, rawBody) => {
+    const hasAauthSig = Boolean(
+      req.headers['signature-key'] || req.headers['signature-input'] || req.headers.signature
+    );
+    if (hasAauthSig) {
+      const fullUrl = `${tls ? 'https' : 'http'}://${req.headers.host || 'localhost'}${req.url}`;
+      const verified = await resource.verifyRequest({
+        method: req.method,
+        url: fullUrl,
+        headers: req.headers,
+        body: rawBody
+      });
+      return { kind: 'agent', roles: ['agent'], aauth: verified };
+    }
     const h = req.headers.authorization || '';
     if (h.startsWith('DPoP ')) {
       need(verifyPerson, 401, 'Solid-OIDC sign-in is not configured');
@@ -197,7 +215,11 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
       return { kind: 'person', webId, roles: roles.of(webId) };
     }
     const t = h.startsWith('Bearer ') ? h.slice(7) : '';
-    need(t, 401, 'unauthorized');
+    if (!t) {
+      throw new AAuthResourceError('invalid_input', 'unauthorized', {
+        requiredInput: ['@method', '@authority', '@path', 'signature-key']
+      });
+    }
     if (isCapability(t)) return { kind: 'agent', roles: ['agent'], capability: capabilities.check(t) };
     const instance = starterInstance(t);
     if (instance) return { kind: 'service', roles: ['starter'], instance };
@@ -378,7 +400,17 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   mountAsks({ route, need, allow, self, d, commit, receipt, now });
   // Whoever is calling, as this service sees them.
   route('GET', '/whoami', ({ principal }) => [200, principal.kind === 'agent'
-    ? { kind: 'agent', principal: principal.capability.sub, frame: principal.capability.frm, continuation: principal.capability.knt }
+    ? (principal.aauth
+      ? {
+          kind: 'agent',
+          auth: 'aauth',
+          sub: principal.aauth.sub,
+          iss: principal.aauth.iss,
+          ...(principal.aauth.parentAgent ? { parent_agent: principal.aauth.parentAgent } : {}),
+          jti: principal.aauth.jti,
+          cnf_kid: principal.aauth.cnfKid
+        }
+      : { kind: 'agent', principal: principal.capability.sub, frame: principal.capability.frm, continuation: principal.capability.knt })
     : { kind: principal.kind, webId: principal.webId, roles: principal.roles }]);
   route('GET', '/receipts/:id', ({ params }) => {
     const r = d().receipts[params.id];
@@ -394,7 +426,11 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
 
 
   const handler = (req, res) => {
-    const send = (s, o) => { const b = JSON.stringify(o); res.writeHead(s, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b) }); res.end(b); };
+    const send = (s, o, extraHeaders = {}) => {
+      const b = JSON.stringify(o);
+      res.writeHead(s, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b), ...extraHeaders });
+      res.end(b);
+    };
     const chunks = [];
     let size = 0;
     req.on('data', (c) => { size += c.length; if (size > 1e6) { send(413, { error: 'too large' }); req.destroy(); } else chunks.push(c); });
@@ -406,11 +442,16 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         if (req.method === 'GET' && path === '/health') return send(200, { status: 'ok', identity: identityStatus() });
         // The receipt keys (Ed25519, JWKS): what an offline verifier needs.
         if (req.method === 'GET' && path === '/keys') return send(200, receipts.jwks);
-        // AAuth Agent Provider discovery and JWKS (AAUTH-06, D1/D2): public
-        // metadata over the TLS lane, carrying no private key material.
+        // AAuth Agent Provider & Resource discovery and JWKS (AAUTH-06/11):
+        // public metadata over the TLS lane, carrying no private key material.
         if (req.method === 'GET' && path === '/.well-known/aauth-agent.json') {
           const meta = aauth.metadata();
           if (!meta) return send(503, { error: 'AAuth provider issuer not configured (set AAUTH_PROVIDER_ISSUER)' });
+          return send(200, meta);
+        }
+        if (req.method === 'GET' && path === '/.well-known/aauth-resource.json') {
+          const meta = resource.metadata();
+          if (!meta) return send(503, { error: 'AAuth resource issuer not configured (set AAUTH_PROVIDER_ISSUER)' });
           return send(200, meta);
         }
         if (req.method === 'GET' && path === '/.well-known/aauth-jwks.json') return send(200, aauth.jwks());
@@ -425,10 +466,10 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
           const [status, value] = readRegistry();
           return send(status, value);
         }
-        const principal = await authenticate(req, path);
-        const query = requestUrl.searchParams;
-        // The pod proxy carries a document, not JSON.
+        // Buffer body before authenticate so RFC 9530 Content-Digest verifies exact bytes.
         const raw = Buffer.concat(chunks);
+        const principal = await authenticate(req, path, raw);
+        const query = requestUrl.searchParams;
         let body = {};
         if (path !== '/pod' && chunks.length) { try { body = JSON.parse(raw.toString()); } catch { throw new HttpError(400, 'invalid JSON'); } }
         need(body && typeof body === 'object' && !Array.isArray(body), 400, 'JSON object required');
@@ -458,6 +499,9 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         }
         throw new HttpError(404, 'not found');
       } catch (e) {
+        if (e instanceof AAuthResourceError) {
+          return send(e.status, { error: e.message, code: e.code }, e.headers());
+        }
         if (e instanceof HttpError || e instanceof AuthError || e instanceof IntegrityError || e instanceof AAuthError) {
           return send(e.status, { error: e.message });
         }
