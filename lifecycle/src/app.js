@@ -15,6 +15,7 @@ import { mountLibrary, sigalgsOf } from './library.js';
 import { mountAsks } from './asks.js';
 import { IntegrityError, eventLog, receiptSigner, verifyReceipt } from './integrity.js';
 import { AuthError, capabilityIssuer, isCapability, roleList, serviceTokens, solidOidcVerifier } from './identity.js';
+import { agentProvider } from './aauth-provider.js';
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const id = (p) => `${p}-${crypto.randomUUID()}`;
@@ -124,7 +125,10 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   reviewRulesLoaded = { byDomain: new Map(), byDelimiter: new Map() },
   // Cryptographic HMAC-SHA256 voter keys (Map<instanceUuid, Buffer> or hex object)
   // used by evaluateFrameEntryPolicy to verify 5-of-5 CI#929 signatures on POST /frames.
-  voterKeys = null }) {
+  voterKeys = null,
+  // AAuth Agent Provider (AAUTH-06, D1/D2): discovery metadata, Ed25519 JWKS,
+  // and key rotation with overlap window.
+  aauth = agentProvider() }) {
   engineCheck ||= link.configured ? (e, t) => link.carries(e, t) : async () => 'unchecked';
   const d = () => store.d;
   const receipt = (type, body) => {
@@ -235,6 +239,20 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
 
   const routes = [];
   const route = (method, path, fn) => routes.push([method, new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn]);
+
+  // AAuth Agent Provider key rotation (AAUTH-06): admin-only; logs rotation to
+  // the append-only event log without ever recording private key material.
+  route('POST', '/aauth/keys/rotate', ({ principal }) => {
+    allow(principal, 'admin');
+    const rotated = aauth.rotate();
+    commit({
+      type: 'aauth.key.rotated',
+      by: actor(principal),
+      previousKid: rotated.previousKid,
+      activeKid: rotated.activeKid
+    });
+    return [200, { previousKid: rotated.previousKid, activeKid: rotated.activeKid, jwks: rotated.jwks }];
+  });
 
   route('POST', '/assets', async ({ body, principal }) => {
     allow(principal, 'registrar');
@@ -379,6 +397,14 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
         if (req.method === 'GET' && path === '/health') return send(200, { status: 'ok', identity: identityStatus() });
         // The receipt keys (Ed25519, JWKS): what an offline verifier needs.
         if (req.method === 'GET' && path === '/keys') return send(200, receipts.jwks);
+        // AAuth Agent Provider discovery and JWKS (AAUTH-06, D1/D2): public
+        // metadata over the TLS lane, carrying no private key material.
+        if (req.method === 'GET' && path === '/.well-known/aauth-agent.json') {
+          const meta = aauth.metadata();
+          if (!meta) return send(503, { error: 'AAuth provider issuer not configured (set AAUTH_PROVIDER_ISSUER)' });
+          return send(200, meta);
+        }
+        if (req.method === 'GET' && path === '/.well-known/aauth-jwks.json') return send(200, aauth.jwks());
         // The workflow in aggregate, for Prometheus (metrics.js): it names no
         // frame, asset or person, so it needs no sign-in, as /health does not.
         if (req.method === 'GET' && path === '/metrics') {

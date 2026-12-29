@@ -138,6 +138,10 @@ services:
       TLS_CERT_FILE: /pki/self/chain.pem
       # Outbound calls (assets-css) verify against the install CA.
       NODE_EXTRA_CA_CERTS: /pki/ca.crt
+      # AAuth Agent Provider public HTTPS issuer URL (AAUTH-06, D1/D2).
+      # scripts/up.js sets this to the lifecycle service's published HTTPS URL
+      # so verifiers following jwks_uri reach this instance.
+      AAUTH_PROVIDER_ISSUER: ${AAUTH_PROVIDER_ISSUER:-}
       # The domains' review rules, which this service enacts (owner 2026-12-14,
       # localAssetStorageStack#8): RealityEngine_Machines domains/review-rules/,
       # mounted by scripts/up.js.

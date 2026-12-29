@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createApp, Store } from './app.js';
 import { MIN_SERVICE_TOKEN, capabilityIssuer, serviceIdentity, solidOidcVerifier } from './identity.js';
+import { agentProvider } from './aauth-provider.js';
 import { IntegrityError, eventLog, podClient, receiptSigner } from './integrity.js';
 import { engineLink } from './engines.js';
 import { inboxClient } from './inbox.js';
@@ -106,6 +107,10 @@ const server = createApp({
   verifyPerson: solidOidcVerifier({ issuers: [`${cssOrigin}/`] }),
   rolesFile: process.env.ROLES_FILE || '',
   capabilities: capabilityIssuer({ keyFile: `${dataDir}/capability-key.pem` }),
+  aauth: agentProvider({
+    issuer: process.env.AAUTH_PROVIDER_ISSUER || '',
+    keyFile: `${dataDir}/aauth-provider-keys.json`
+  }),
   identityStatus: () => identityState,
   // Pod reads and writes go through the service's own DPoP identity; until it
   // is provisioned, they answer 503 rather than fail opaquely.

@@ -180,7 +180,12 @@ execFileSync('docker', ['compose', 'up', '-d', '--build', '--wait'], {
   stdio: 'inherit',
   // A new run id each invocation: the lifecycle container is recreated and its
   // retention counts this start as a run (#73).
-  env: { ...composeEnv, LIFECYCLE_HOST_PORT: String(lifecyclePort), LIFECYCLE_RUN_ID: `run-${new Date().toISOString()}` }
+  env: {
+    ...composeEnv,
+    LIFECYCLE_HOST_PORT: String(lifecyclePort),
+    LIFECYCLE_RUN_ID: `run-${new Date().toISOString()}`,
+    AAUTH_PROVIDER_ISSUER: composeEnv.AAUTH_PROVIDER_ISSUER || `https://localhost:${lifecyclePort}`
+  }
 });
 
 const published = compose(['port', 'lifecycle', '8443']).trim().split('\n')[0];
