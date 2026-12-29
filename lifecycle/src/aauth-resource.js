@@ -890,6 +890,22 @@ export function aauthResource({
     }
   }
 
+  // Deduplicates captured `(jti, Signature)` pairs for `AAuth-Access` requests
+  // over 2 × window even when `requireNonce=false`, while still allowing the
+  // holder to sign distinct requests within its frame step.
+  const seenAccessSigs = new Map();
+  function recordAccessReplayOrThrow(jti, signatureHeader, t) {
+    for (const [k, expAt] of seenAccessSigs.entries()) {
+      if (expAt <= t) seenAccessSigs.delete(k);
+    }
+    const sigDigest = crypto.createHash('sha256').update(String(signatureHeader || ''), 'utf8').digest('hex');
+    const replayKey = `${jti}:${sigDigest}`;
+    if (seenAccessSigs.has(replayKey)) {
+      throw new AAuthResourceError('invalid_signature', 'AAuth-Access request signature replay detected');
+    }
+    seenAccessSigs.set(replayKey, t + config.signatureWindowSeconds * 2);
+  }
+
   async function verifyRequest({ method, url, headers, body = null }) {
     const norm = normalizeHeaders(headers);
     const hasBody = body !== null && body !== undefined && (Buffer.isBuffer(body) ? body.length > 0 : String(body).length > 0);
@@ -954,6 +970,7 @@ export function aauthResource({
       });
       const nonce = httpVerified.params.nonce;
       recordNonceOrThrow(accessClaims.sub, nonce, t);
+      recordAccessReplayOrThrow(accessClaims.jti, norm.signature, t);
       return {
         mode: 'aauth-access',
         sub: accessClaims.sub,
@@ -996,6 +1013,7 @@ export function aauthResource({
       });
       const nonce = httpVerified.params.nonce;
       recordNonceOrThrow(accessClaims.sub, nonce, t);
+      recordAccessReplayOrThrow(accessClaims.jti, norm.signature, t);
       return {
         mode: 'aauth-access',
         sub: accessClaims.sub,

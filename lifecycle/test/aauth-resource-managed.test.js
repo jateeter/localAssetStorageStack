@@ -422,6 +422,27 @@ test('AAUTH-12: resource-managed AAuth-Access session token is key-bound, scoped
     });
     assert.equal(writePod.status, 403);
 
+    // Replay of identical captured AAuth-Access + Signature pair fails closed even when nonce is omitted
+    const noNonceAccessHeaders = signHttpRequest({
+      method: 'GET',
+      url: `${issuer}/frames/${frameId}`,
+      privateKey: agentKey.privateKey,
+      accessToken,
+      created: clock,
+      includeNonce: false
+    });
+    const firstNoNonce = await httpsRequest(srv.port, {
+      reqPath: `/frames/${frameId}`,
+      headers: { host: issuerHost, ...noNonceAccessHeaders }
+    });
+    assert.equal(firstNoNonce.status, 200);
+    const replayedNoNonce = await httpsRequest(srv.port, {
+      reqPath: `/frames/${frameId}`,
+      headers: { host: issuerHost, ...noNonceAccessHeaders }
+    });
+    assert.equal(replayedNoNonce.status, 401);
+    assert.equal(replayedNoNonce.headers['signature-error'], 'error=invalid_signature');
+
     // Cross-resource @authority replay -> 401 invalid_signature
     const badHost = await httpsRequest(srv.port, {
       reqPath: `/frames/${frameId}`,
