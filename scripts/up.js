@@ -167,7 +167,8 @@ if (accounts.added.length) console.log(`up.js: new accounts: ${accounts.added.jo
 // --- 4. start ---------------------------------------------------------------
 const networks = execFileSync('docker', ['network', 'ls', '--filter', 'name=^reality-engine$', '--format', '{{.Name}}'], { cwd: root, encoding: 'utf8' }).trim().split('\n');
 if (!networks.includes('reality-engine')) {
-  execFileSync('docker', ['network', 'create', 'reality-engine'], { cwd: root, stdio: 'inherit' });
+  const subnet = process.env.REALITY_ENGINE_SUBNET || '10.203.0.0/16';
+  execFileSync('docker', ['network', 'create', '--subnet', subnet, 'reality-engine'], { cwd: root, stdio: 'inherit' });
 }
 const registryDir = path.join(root, 'runtime');
 const destination = path.join(registryDir, 'registry.json');
