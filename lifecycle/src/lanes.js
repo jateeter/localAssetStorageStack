@@ -95,7 +95,7 @@ export function laneValues(f, current) {
 }
 
 export function mountLanes(ctx) {
-  const { route, need, allow, d, commit, receipt, actor, now, link, readPod, log } = ctx;
+  const { route, need, allow, d, commit, receipt, actor, now, link, readPod, log, failStep } = ctx;
   d().lanes ||= {};
   const live = () => Object.values(d().lanes).filter((a) => a.status === 'live');
   const frameOf = (fid) => { const f = d().frames[fid]; need(f, 404, 'frame not found'); return f; };
@@ -119,8 +119,9 @@ export function mountLanes(ctx) {
         lastValue: [], lastUpdated: null, ttlMs: 24 * 3600 * 1000, origin: 'lifecycle', active: false
       });
     } catch { /* the push below decides */ }
+    const res = await link.push(engineId, sensorId, values);
     declared.add(key);
-    return link.push(engineId, sensorId, values);
+    return res;
   }
   const writeLanes = (a, values) =>
     writeSource(a.engineId, a.sourceId, a.sensorId, `lifecycle lanes ${a.engineId} block ${a.block}`, a.region, values);
@@ -213,11 +214,33 @@ export function mountLanes(ctx) {
     need(!live().some((x) => x.cloneId === body.cloneId), 409, 'this clone already holds lanes');
     const overlap = live().find((x) => x.engineId === body.engineId && x.region.offset < region.offset + region.length && region.offset < x.region.offset + x.region.length);
     need(!overlap, 409, `cells [${region.offset}:${region.offset + region.length - 1}] are held by ${overlap?.cloneId}`);
+    // Transition the running continuation to a visible failed state when the
+    // engine link cannot be reached after bounded retries (#84): never leave
+    // the frame resumed-but-unallocated until someone abandons it.
+    const failAllocation = (err) => {
+      const attempts = Number.isInteger(err?.attempts) && err.attempts > 0 ? err.attempts : 1;
+      const detail = err?.message || String(err);
+      const reason = `engine link: ${detail}`;
+      const by = actor(principal);
+      commit({
+        type: 'lanes.allocation-failed', assetId: f.frameId, frameId: f.frameId,
+        continuationId: c.continuationId, cloneId: body.cloneId, engineId: body.engineId,
+        attempts, error: detail, by
+      });
+      const failed = failStep(f, c, reason, by, attempts);
+      return [503, { error: reason, ...failed }];
+    };
+
     // The template must declare these cells reserved: they are the frame's
     // only because the machine leaves them free.
     let reserved = 'unchecked';
     if (link.configured) {
-      const cells = await link.reservedCells(body.engineId, c.next.templateId);
+      let cells;
+      try {
+        cells = await link.reservedCells(body.engineId, c.next.templateId);
+      } catch (e) {
+        return failAllocation(e);
+      }
       const missing = LANES.map((l) => l.cell).filter((k) => !cells.includes(k));
       need(!missing.length, 409, `${c.next.templateId} does not declare input cells ${missing.join(', ')} reserved`);
       reserved = 'reserved';
@@ -242,8 +265,17 @@ export function mountLanes(ctx) {
       ...(nl?.high ? { highValues: nl.high } : {})
     };
     if (link.configured) {
-      await writeLanes(a, a.values);
-      if (nl) await writeNonLanes(a, nl.low, nl.high);
+      let wroteLanes = false;
+      try {
+        await writeLanes(a, a.values);
+        wroteLanes = true;
+        if (nl) await writeNonLanes(a, nl.low, nl.high);
+      } catch (e) {
+        if (wroteLanes) {
+          try { await writeLanes(a, ZEROS); } catch { /* best-effort zero before failing */ }
+        }
+        return failAllocation(e);
+      }
     }
     d().lanes[a.allocationId] = a;
     const by = actor(principal);

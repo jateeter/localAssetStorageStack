@@ -19,6 +19,27 @@ import https from 'node:https';
 import { TLS_PROFILE } from './app.js';
 import { sigalgsOf } from './library.js';
 
+export class EngineLinkError extends Error {
+  constructor(message, { attempts = 1, status = null, cause = null } = {}) {
+    super(message);
+    this.name = 'EngineLinkError';
+    this.attempts = attempts;
+    this.status = status;
+    if (cause) this.cause = cause;
+  }
+}
+
+export function isRetryableEngineError(err) {
+  if (!err || err.retryable === false) return false;
+  let status = typeof err.status === 'number' ? err.status : null;
+  if (status === null) {
+    const m = /: (\d{3})\b/.exec(String(err.message || ''));
+    if (m) status = Number(m[1]);
+  }
+  if (status !== null) return status >= 500 || status === 408 || status === 429;
+  return true;
+}
+
 // The signature schemes come from this service's asset library, as the listener's do
 // (owner, 2026-12-14; RealityEngine_CI#1059).
 export function requestJson(method, url, tls, body, timeoutMs = 5000) {
@@ -32,29 +53,73 @@ export function requestJson(method, url, tls, body, timeoutMs = 5000) {
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString();
-        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`${method} ${url}: ${res.statusCode} ${text.slice(0, 200)}`));
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          const err = new Error(`${method} ${url}: ${res.statusCode} ${text.slice(0, 200)}`);
+          err.status = res.statusCode;
+          return reject(err);
+        }
         try { resolve(text ? JSON.parse(text) : {}); } catch (e) { reject(e); }
       });
     });
-    req.on('timeout', () => req.destroy(new Error(`${method} ${url}: timed out`)));
+    req.on('timeout', () => {
+      const err = new Error(`${method} ${url}: timed out`);
+      err.code = 'ETIMEDOUT';
+      req.destroy(err);
+    });
     req.on('error', reject);
     if (payload) req.write(payload);
     req.end();
   });
 }
 
-export function engineLink({ registryUrl, keyFile, certFile, caFile, request = requestJson }) {
+// Default bounded retry for transient registry/engine stalls (#84):
+// 3 attempts with doubling backoff (500 ms, 1000 ms) — inside ~16.5 s worst
+// case at the 5 s per-attempt timeout, repeating the exact same read and never
+// switching to another engine instance (rule 7).
+const DEFAULT_RETRY_ATTEMPTS = 3;
+const DEFAULT_RETRY_BACKOFF_MS = 500;
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function engineLink({
+  registryUrl, keyFile, certFile, caFile, request = requestJson,
+  retryAttempts = DEFAULT_RETRY_ATTEMPTS, retryBackoffMs = DEFAULT_RETRY_BACKOFF_MS,
+  timeoutMs, sleep = defaultSleep
+}) {
   if (!registryUrl) return { configured: false };
   const tls = {
     key: keyFile ? fs.readFileSync(keyFile) : undefined,
     cert: certFile ? fs.readFileSync(certFile) : undefined,
     ca: caFile ? fs.readFileSync(caFile) : undefined
   };
-  const call = (method, url, body) => request(method, url, tls, body);
+  const maxAttempts = Math.max(1, Number.isInteger(retryAttempts) ? retryAttempts : DEFAULT_RETRY_ATTEMPTS);
+  const baseDelay = Math.max(0, Number.isFinite(retryBackoffMs) ? retryBackoffMs : DEFAULT_RETRY_BACKOFF_MS);
+  async function call(method, url, body) {
+    let lastError;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await (timeoutMs === undefined
+          ? request(method, url, tls, body)
+          : request(method, url, tls, body, timeoutMs));
+      } catch (err) {
+        lastError = err;
+        if (attempt >= maxAttempts || !isRetryableEngineError(err)) {
+          if (err instanceof EngineLinkError) throw err;
+          throw new EngineLinkError(err?.message || String(err), {
+            attempts: attempt,
+            status: typeof err?.status === 'number' ? err.status : null,
+            cause: err
+          });
+        }
+        const delay = baseDelay * (2 ** (attempt - 1));
+        if (delay > 0) await sleep(delay);
+      }
+    }
+    throw lastError;
+  }
   async function instance(engineId) {
     const registry = await call('GET', registryUrl);
     const i = (registry.instances || []).find((x) => x.id === engineId && (x.status ?? 'running') === 'running');
-    if (!i) throw new Error(`engine instance ${engineId} is not running in the instance registry`);
+    if (!i) throw new EngineLinkError(`engine instance ${engineId} is not running in the instance registry`, { attempts: 1 });
     return i;
   }
   return {
@@ -90,7 +155,11 @@ export function engineLink({ registryUrl, keyFile, certFile, caFile, request = r
 
 // Continuation rule 7 alone, as phase 4 wired it: 'carries', 'missing' or
 // 'unchecked'.
-export function registryEngineCheck({ registryUrl, keyFile, certFile, caFile, get }) {
-  const link = engineLink({ registryUrl, keyFile, certFile, caFile, request: get && ((method, url) => get(url)) });
+export function registryEngineCheck({ registryUrl, keyFile, certFile, caFile, get, retryAttempts, retryBackoffMs, sleep }) {
+  const link = engineLink({
+    registryUrl, keyFile, certFile, caFile,
+    request: get && ((method, url) => get(url)),
+    retryAttempts, retryBackoffMs, sleep
+  });
   return link.configured ? (engineId, templateId) => link.carries(engineId, templateId) : async () => 'unchecked';
 }
