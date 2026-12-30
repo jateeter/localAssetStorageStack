@@ -195,3 +195,7 @@ volumes:
 networks:
   reality-engine:
     name: reality-engine
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${REALITY_ENGINE_SUBNET:-10.203.0.0/16}
