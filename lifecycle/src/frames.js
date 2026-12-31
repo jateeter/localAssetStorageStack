@@ -686,7 +686,9 @@ export function mountFrames(ctx) {
     }
     f.status = 'closed';
     f.closedAt = now();
-    f.klineOutcome = { outcome, ...details };
+    // The outcome is the K-line's close, recorded once by klines.js as
+    // klineClosed, and in the frame-closed receipt below (klineOutcome retired;
+    // schemas/frame.schema.json).
     setHead(f, HEAD.CLOSED);
     await ctx.lanes.releaseFrame(f.frameId, by, 'closed');
     const r = receipt('frame-closed', { frameId: f.frameId, headKey: f.headKey, kline: f.kline?.id ?? null, outcome, ...details, by });
