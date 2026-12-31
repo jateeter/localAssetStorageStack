@@ -236,6 +236,8 @@ export function inboxClient({ fetchImpl, WebSocketImpl = globalThis.WebSocket })
 export const WATCH_CONCURRENCY = 4;
 export const RETRY_BASE_MS = 5000;
 export const RETRY_MAX_MS = 60000;
+export const FALLBACK_POLL_MS = 2000;
+export const FALLBACK_URGENT_POLLS = 15;
 
 export function retryDelay(attempt, random = Math.random) {
   const ceiling = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
@@ -278,16 +280,64 @@ export function gate(limit) {
 }
 
 // ctx: { d, commit, serial, now, id, sha256 }. `client` is inboxClient(...).
-// opts: { concurrency, retryDelay, setTimer } for tests.
+// opts: { concurrency, retryDelay, setTimer, clearTimer, fallbackPollMs, fallbackUrgentPolls } for tests.
 export function mountInbox(ctx, client, opts = {}) {
   const { d, commit, serial, now, id, sha256 } = ctx;
   d().inboxSeen ||= {};
   const sockets = new Map();
   const attempts = new Map(); // assetId → consecutive failed or dropped subscriptions
+  const retryTimers = new Map(); // assetId → pending subscribe-retry timer
+  const pollTimers = new Map(); // assetId → fallback poll timer while live subscription is down (#88)
+  const urgentBudgetLeft = new Map(); // assetId → remaining fallback sweeps outside an open frame (#88)
   const limit = gate(opts.concurrency ?? WATCH_CONCURRENCY);
   const delayOf = opts.retryDelay ?? retryDelay;
   const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms).unref());
+  const clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t));
+  const fallbackPollMs = opts.fallbackPollMs ?? FALLBACK_POLL_MS;
+  const fallbackUrgentPolls = opts.fallbackUrgentPolls ?? FALLBACK_URGENT_POLLS;
   let running = false;
+
+  const hasUrgentBudget = (assetId) => (urgentBudgetLeft.get(assetId) ?? 0) > 0;
+
+  const clearFallbackPoll = (assetId) => {
+    const t = pollTimers.get(assetId);
+    if (t !== undefined) {
+      clearTimer(t);
+      pollTimers.delete(assetId);
+    }
+  };
+
+  // While a live asset's WebSocketChannel2023 subscription is failing (e.g. CSS
+  // 500 under lock contention, localAssetStorageStack#88), keep sweeping over
+  // plain LDP GET so a new asset's first finding does not wait on the 5-60 s
+  // subscription backoff. Never polls historical backlog assets.
+  //
+  // The urgent budget is tracked per asset (granted at link()), never re-armed
+  // per subscribe failure: once spent, only inOpenFrame(assetId) keeps polling.
+  // If a subscribe failure lands while a sweep is in flight (pollTimers empty),
+  // schedule()'s pollTimers.has(assetId) guard collapses any second chain.
+  function startFallbackPoll(a) {
+    const assetId = a.id;
+    if (!running || sockets.get(assetId) || pollTimers.has(assetId)) return;
+    const schedule = () => {
+      if (!running || sockets.get(assetId) || pollTimers.has(assetId)) return;
+      if (!inOpenFrame(assetId) && !hasUrgentBudget(assetId)) return;
+      pollTimers.set(assetId, setTimer(tick, fallbackPollMs));
+    };
+    const tick = () => {
+      pollTimers.delete(assetId);
+      if (!running || sockets.get(assetId)) return;
+      const open = inOpenFrame(assetId);
+      if (!open) {
+        if (!hasUrgentBudget(assetId)) return;
+        urgentBudgetLeft.set(assetId, urgentBudgetLeft.get(assetId) - 1);
+      }
+      sweep(assetId)
+        .catch((e) => console.error(`inbox ${a.inbox} fallback sweep: ${e.message}`))
+        .finally(schedule);
+    };
+    schedule();
+  }
 
   // Before every pin: the inbox exists and the document advertises it.
   async function link(a) {
@@ -296,6 +346,7 @@ export function mountInbox(ctx, client, opts = {}) {
     await client.link(a.podUrl, a.inbox);
     // The asset itself, not its id: at registration it is not stored yet.
     if (!running) return;
+    if (!sockets.get(a.id)) urgentBudgetLeft.set(a.id, fallbackUrgentPolls);
     if (!sockets.has(a.id)) watch(a, { urgent: true });
     else if (sockets.get(a.id) === null) limit.promote(a.id); // still queued behind the backlog
   }
@@ -367,12 +418,19 @@ export function mountInbox(ctx, client, opts = {}) {
     const assetId = a.id;
     if (!running || sockets.has(assetId) || !a.inbox) return;
     sockets.set(assetId, null);
-    const retry = () => {
+    const retry = (keepUrgent = false) => {
       sockets.delete(assetId);
       if (!running) return;
       const n = (attempts.get(assetId) || 0) + 1;
       attempts.set(assetId, n);
-      setTimer(() => watch(a, { urgent: inOpenFrame(assetId) }), delayOf(n));
+      const retryUrgent = keepUrgent && (inOpenFrame(assetId) || hasUrgentBudget(assetId));
+      if (inOpenFrame(assetId)) startFallbackPoll(a);
+      const prev = retryTimers.get(assetId);
+      if (prev !== undefined) clearTimer(prev);
+      retryTimers.set(assetId, setTimer(() => {
+        retryTimers.delete(assetId);
+        watch(a, { urgent: inOpenFrame(assetId) || (retryUrgent && hasUrgentBudget(assetId)) });
+      }, delayOf(n)));
     };
     try {
       // Bounded: a few subscriptions (HEAD, subscribe, the first sweep) at once.
@@ -380,15 +438,25 @@ export function mountInbox(ctx, client, opts = {}) {
         if (!running) return;
         const ws = await client.subscribe(a.inbox, {
           onMessage: () => { sweep(assetId).catch((e) => console.error(`inbox ${a.inbox}: ${e.message}`)); },
-          onClose: retry
+          onClose: () => retry(false)
         });
+        if (!running) { ws?.close?.(); return; }
         sockets.set(assetId, ws);
+        urgentBudgetLeft.delete(assetId);
+        clearFallbackPoll(assetId);
         await sweep(assetId);
       }, { urgent, key: assetId });
       attempts.delete(assetId);
     } catch (e) {
       console.error(`inbox ${a.inbox}: ${e.message}`);
-      retry();
+      const open = inOpenFrame(assetId);
+      const canFallback = open || hasUrgentBudget(assetId);
+      if (running && canFallback) {
+        if (!open) urgentBudgetLeft.set(assetId, urgentBudgetLeft.get(assetId) - 1);
+        sweep(assetId).catch((se) => console.error(`inbox ${a.inbox} fallback sweep: ${se.message}`));
+        startFallbackPoll(a);
+      }
+      retry(open || hasUrgentBudget(assetId));
     }
   }
 
@@ -407,6 +475,11 @@ export function mountInbox(ctx, client, opts = {}) {
     },
     stop() {
       running = false;
+      for (const t of retryTimers.values()) clearTimer(t);
+      retryTimers.clear();
+      for (const t of pollTimers.values()) clearTimer(t);
+      pollTimers.clear();
+      urgentBudgetLeft.clear();
       for (const ws of sockets.values()) ws?.close?.();
       sockets.clear();
     },

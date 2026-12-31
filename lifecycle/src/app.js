@@ -117,8 +117,8 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   eventOut = null,
   // The pods' side of the asset inboxes (inbox.inboxClient, ROADMAP phase 5):
   // dokieli's annotation notifications become findings. Unset, assets get no
-  // inbox.
-  inbox = null,
+  // inbox. inboxOpts is a test-only seam forwarded to mountInbox.
+  inbox = null, inboxOpts = {},
   // Review access (access.accessClient, ROADMAP phase 5; owner 2026-11-11):
   // the resuming role reads a frame's documents while it is parked for them.
   // serviceWebId is this service's WebID, kept on those ACLs. Unset, no ACL is
@@ -171,7 +171,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   // Changes run one at a time (see the handler).
   let queue = Promise.resolve();
   const serial = (fn) => { const next = queue.then(fn, fn); queue = next.catch(() => {}); return next; };
-  const inboxes = inbox ? mountInbox({ d, commit: (e) => commit(e), serial, now, id, sha256 }, inbox) : null;
+  const inboxes = inbox ? mountInbox({ d, commit: (e) => commit(e), serial, now, id, sha256 }, inbox, inboxOpts) : null;
   const readPod = async (url) => {
     need(pod, 503, 'the service cannot read pods (no service identity)');
     return pod.read(url);
