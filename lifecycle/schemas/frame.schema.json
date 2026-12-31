@@ -1,0 +1,855 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jateeter/localAssetStorageStack/blob/main/lifecycle/schemas/frame.schema.json",
+  "title": "Lifecycle dispatch frame (the assetID frame)",
+  "description": "The frame an agentic dispatch acts on: what POST /frames builds and GET /frames/:id returns, plain and K-line frames alike. Authoritative prose: RealityEngine_CI docs/CONTINUATIONS_APPROVAL_CHAIN.md. Derived from lifecycle/src/frames.js and klines.js; test/frames.test.js and test/klines.test.js validate every frame they build against it, so a new field fails the suite until it is described here. V0.0.5 extends it for ISO/IEC 42001 alignment.",
+  "type": "object",
+  "required": [
+    "frameId",
+    "case",
+    "rules",
+    "policyReferences",
+    "policyDisposition",
+    "headKey",
+    "preparer",
+    "documents",
+    "upstreamRefs",
+    "action",
+    "arguments",
+    "return",
+    "facts",
+    "continuations",
+    "current",
+    "status",
+    "headStatus",
+    "pointer",
+    "createdAt",
+    "observed"
+  ],
+  "properties": {
+    "frameId": {
+      "$ref": "#/$defs/prefixedUuid",
+      "pattern": "^frame-",
+      "description": "The assetID the engines' clone route is given."
+    },
+    "case": {
+      "type": "object",
+      "required": [
+        "delimiter",
+        "domain",
+        "entity",
+        "period",
+        "assetType"
+      ],
+      "properties": {
+        "delimiter": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Rule 5: the case delimits the frame. K-line frames use \"kline\"."
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "entity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "period": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assetType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "entity, period and assetType are all null or all set (POST /frames: 'case keys come together')."
+    },
+    "rules": {
+      "type": "object",
+      "description": "The domain review rules the frame is held to, pinned by SHA-256 (RealityEngine_Machines domains/review-rules/<domain>.json).",
+      "required": [
+        "domain",
+        "version",
+        "sha256"
+      ],
+      "properties": {
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "policyReferences": {
+      "$ref": "#/$defs/policyReferences"
+    },
+    "policyDisposition": {
+      "enum": [
+        "allow",
+        "ask",
+        "deny"
+      ],
+      "description": "A stored frame only ever carries allow or ask: a deny builds no frame (403 + frame-policy-denied receipt)."
+    },
+    "headKey": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[^|]*\\|[^|]*\\|[^|]*$",
+      "description": "entity|period|assetType, or null for an unkeyed frame."
+    },
+    "headStatus": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/headStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "preparer": {
+      "$ref": "#/$defs/webId"
+    },
+    "documents": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Registered assets, each pinned. documents[0] is the primary document.",
+      "items": {
+        "$ref": "#/$defs/document"
+      }
+    },
+    "upstreamRefs": {
+      "type": "array",
+      "description": "Assets whose new revision makes the frame stale.",
+      "items": {
+        "type": "object",
+        "required": [
+          "assetId",
+          "revision"
+        ],
+        "properties": {
+          "assetId": {
+            "$ref": "#/$defs/assetId"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "action": {
+      "description": "The dispatch's action; free-form, null when absent."
+    },
+    "arguments": {
+      "description": "The dispatch's arguments; free-form, null when absent."
+    },
+    "return": {
+      "description": "Set by PUT /frames/:id/return; null until then. Its SHA-256 is in the frame-closed receipt."
+    },
+    "facts": {
+      "type": "object",
+      "description": "PUT /frames/:id/facts merges; values are normalized (true\u21921, false\u21920).",
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "continuations": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Append-only log. k0 is recorded at build.",
+      "items": {
+        "$ref": "#/$defs/continuation"
+      }
+    },
+    "current": {
+      "type": "string",
+      "pattern": "^k[0-9]+$",
+      "description": "The live continuation's id."
+    },
+    "status": {
+      "enum": [
+        "open",
+        "closed",
+        "abandoned"
+      ]
+    },
+    "pointer": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "D10: pointer document written beside the primary document. A failed write is recorded in error, never hidden.",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "observed": {
+      "type": "object",
+      "description": "What the frame's lanes report (lanes.js).",
+      "required": [
+        "pinned",
+        "approved",
+        "rework"
+      ],
+      "properties": {
+        "pinned": {
+          "type": "boolean"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "rework": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "createdAt": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "closedAt": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "staleWhileRunning": {
+      "type": "string",
+      "description": "Transient: an upstream or document changed while a step ran; the step is superseded at capture."
+    },
+    "kline": {
+      "$ref": "#/$defs/klineRef",
+      "description": "K-line frames only (klines.js)."
+    },
+    "klineKey": {
+      "description": "K-line frames only: the starter's key."
+    },
+    "starter": {
+      "type": "string",
+      "minLength": 1,
+      "description": "K-line frames only: instance UUID (sole-use key) or \"shared\"."
+    },
+    "continuesFrame": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "chainFrame": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fedByFrames": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "firings": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "concurrences": {
+      "type": "array"
+    },
+    "klineOutcome": {
+      "deprecated": true,
+      "type": "object",
+      "required": [
+        "outcome"
+      ],
+      "properties": {
+        "outcome": {
+          "type": "string"
+        }
+      },
+      "description": "Deprecated: written by frames.js closeWith before this schema, a copy of klineClosed (the frame-closed receipt carries the same outcome). No longer written; accepted only on frames stored before."
+    },
+    "klineClosed": {
+      "type": "object",
+      "description": "K-line frames only: the K-line's close as the starter reported it (POST /klines/frames/:id/close), set on every outcome, the same values as the observation document's close.",
+      "required": [
+        "outcome",
+        "reason",
+        "step",
+        "difference",
+        "subsumedBy"
+      ],
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "difference": {},
+        "subsumedBy": {}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "prefixedUuid": {
+      "type": "string",
+      "pattern": "^[a-z]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "assetId": {
+      "$ref": "#/$defs/prefixedUuid",
+      "pattern": "^asset-"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "webId": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://[^#]+#.+$",
+      "description": "An https URL with a fragment (isWebId)."
+    },
+    "headStatus": {
+      "enum": [
+        "DRAFT",
+        "IN_REVIEW",
+        "APPROVED",
+        "STALE",
+        "CLOSED",
+        "ABANDONED"
+      ]
+    },
+    "scope": {
+      "enum": [
+        "frame:read",
+        "frame:return",
+        "pod:read",
+        "pod:write"
+      ],
+      "description": "AGENT_SCOPE_CEILING; a domain's review rules may only narrow it. Approve, record and publish are never agent scopes."
+    },
+    "pin": {
+      "type": "object",
+      "required": [
+        "assetId",
+        "revision",
+        "sha256",
+        "etag"
+      ],
+      "properties": {
+        "assetId": {
+          "$ref": "#/$defs/assetId"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "etag": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "document": {
+      "type": "object",
+      "required": [
+        "assetId",
+        "uri",
+        "tag",
+        "revision",
+        "sha256",
+        "etag",
+        "permissions",
+        "authority",
+        "identification"
+      ],
+      "properties": {
+        "assetId": {
+          "$ref": "#/$defs/assetId"
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri",
+          "description": "The POD document URL."
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "etag": {
+          "type": "string"
+        },
+        "permissions": {
+          "type": "array"
+        },
+        "authority": {},
+        "identification": {}
+      },
+      "additionalProperties": false
+    },
+    "next": {
+      "type": "object",
+      "description": "Rule 1: a continuation names a template and an engine instance, never a clone. A dotted templateId is admitted only for a signed K-line template.",
+      "required": [
+        "engineId",
+        "templateId"
+      ],
+      "properties": {
+        "engineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "templateId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "resumableBy": {
+      "type": "object",
+      "description": "Rule 3: who resumes. engine and starter are non-review roles; any other role is a person's step named by the frame's review rules (baseline: reviewer, author).",
+      "required": [
+        "role"
+      ],
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "starter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "excludeIdentity": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/webId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "starter"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "starter"
+            ],
+            "not": {
+              "required": [
+                "excludeIdentity"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "engine"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "starter"
+                  ]
+                },
+                {
+                  "required": [
+                    "excludeIdentity"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "not": {
+                  "enum": [
+                    "engine",
+                    "starter"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "excludeIdentity"
+            ],
+            "not": {
+              "required": [
+                "starter"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "continuation": {
+      "type": "object",
+      "required": [
+        "continuationId",
+        "assetId",
+        "delimiter",
+        "next",
+        "resumableBy",
+        "scopes",
+        "pinned",
+        "generation",
+        "onStale",
+        "status",
+        "capturedAt"
+      ],
+      "properties": {
+        "continuationId": {
+          "type": "string",
+          "pattern": "^k[0-9]+$"
+        },
+        "assetId": {
+          "$ref": "#/$defs/prefixedUuid",
+          "pattern": "^frame-",
+          "description": "The frame's id (the assetID)."
+        },
+        "delimiter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next": {
+          "$ref": "#/$defs/next"
+        },
+        "resumableBy": {
+          "$ref": "#/$defs/resumableBy"
+        },
+        "scopes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/scope"
+          }
+        },
+        "pinned": {
+          "type": "object",
+          "description": "Rule 4: the pin at capture. A changed document at resume takes the escape path.",
+          "required": [
+            "revision",
+            "sha256",
+            "documents"
+          ],
+          "properties": {
+            "revision": {
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "documents": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/pin"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Rule 2: one-shot; resume must present this generation."
+        },
+        "onStale": {
+          "type": "string",
+          "pattern": "^k[0-9]+$",
+          "description": "The escape target."
+        },
+        "status": {
+          "enum": [
+            "captured",
+            "parked",
+            "resumed",
+            "superseded",
+            "failed",
+            "abandoned",
+            "closed"
+          ],
+          "description": "abandoned and closed are set on the current continuation by POST /frames/:id/abandon and /close."
+        },
+        "capturedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "resumedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "resumedBy": {
+          "description": "actor(principal) of the resumer."
+        },
+        "decision": {
+          "type": "string",
+          "description": "A person's step only: one of the step's decisions (baseline approve | rework)."
+        },
+        "capabilityIssued": {
+          "type": "boolean"
+        },
+        "aauthAgentSub": {
+          "type": "string",
+          "pattern": "^aauth:[^@]+@.+$",
+          "description": "AAUTH-12: the agent bound to a resumed engine step."
+        },
+        "supersededAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "supersededReason": {
+          "type": "string"
+        },
+        "failedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "failedReason": {
+          "type": "string"
+        },
+        "escapedFrom": {
+          "type": "string",
+          "pattern": "^k[0-9]+$"
+        },
+        "failedFrom": {
+          "type": "string",
+          "pattern": "^k[0-9]+$"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "deadline": {
+          "$ref": "#/$defs/timestamp",
+          "description": "K-line governed step (klines.js): when it expires, the continuation escapes to a parked escalation step (escalation-asked receipt; RealityEngine_CI#972 C3)."
+        },
+        "escalation": {
+          "type": "object",
+          "required": [
+            "policy",
+            "contact"
+          ],
+          "properties": {
+            "policy": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The escalation channel."
+            },
+            "contact": {
+              "description": "Free-form contacts from the machine's governance block."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "resumed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resumedAt",
+              "resumedBy"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "superseded"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "supersededAt",
+              "supersededReason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "failedAt",
+              "failedReason"
+            ]
+          }
+        }
+      ]
+    },
+    "policyReferences": {
+      "type": "object",
+      "description": "Pinned ACS frame-entry policy bundle (localAssetStorageStack#40, RealityEngine_CI#928): bundleVersion, policyDigest = SHA-256 of lifecycle/policy/acs_frame_gate.rego, and klineRef.",
+      "required": [
+        "bundleVersion",
+        "policyDigest",
+        "klineRef"
+      ],
+      "properties": {
+        "bundleVersion": {
+          "type": "string"
+        },
+        "policyDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "klineRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "klineRef": {
+      "type": "object",
+      "required": [
+        "id",
+        "instance",
+        "focal",
+        "chain"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "key": {},
+        "focal": {
+          "type": "object",
+          "required": [
+            "machineId"
+          ],
+          "properties": {
+            "machineId": {
+              "type": "string"
+            },
+            "sequence": {
+              "type": "string"
+            }
+          }
+        },
+        "open": {},
+        "chain": {
+          "type": "string"
+        },
+        "continues": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fedBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

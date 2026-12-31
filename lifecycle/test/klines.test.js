@@ -17,6 +17,7 @@ import { createApp } from '../src/app.js';
 import { capabilityIssuer } from '../src/identity.js';
 import { eventLog, receiptSigner, verifyReceipt } from '../src/integrity.js';
 import { fakePod } from './support/pod.js';
+import { assertFramesMatchSchema } from './support/frame-schema.js';
 
 const CSS = 'https://assets-css.localhost:13443/';
 const A = '019a0000-0000-7000-8000-00000000000a';
@@ -218,4 +219,16 @@ test('a governed firing without slaSeconds carries no deadline', async () => {
   assert.equal((await call('POST', `/klines/frames/${f.frameId}/firings`, sole[A], { step: 3, op: op(3) })).status, 201);
   const frame = (await call('GET', `/frames/${f.frameId}`, tokens.engine)).body;
   assert.equal(frame.continuations[0].deadline, undefined);
+});
+
+// Last, so it sees every K-line frame the tests above built, under every close
+// outcome; a frame records the K-line's close once, as klineClosed.
+test('every K-line frame this suite built matches schemas/frame.schema.json', async () => {
+  assert.ok(await assertFramesMatchSchema(call, tokens.engine) > 0);
+  const { frames } = (await call('GET', '/frames', tokens.engine)).body;
+  for (const { frameId } of frames) {
+    const f = (await call('GET', `/frames/${frameId}`, tokens.engine)).body;
+    assert.equal(f.klineOutcome, undefined, `${frameId} carries the retired klineOutcome`);
+    if (f.status === 'closed') assert.ok(f.klineClosed, `${frameId} closed without klineClosed`);
+  }
 });

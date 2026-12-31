@@ -16,6 +16,7 @@ import { capabilityIssuer, solidOidcVerifier } from '../src/identity.js';
 import { eventLog, receiptSigner, verifyReceipt } from '../src/integrity.js';
 import { fakeIssuer } from './support/issuer.js';
 import { fakePod } from './support/pod.js';
+import { assertFramesMatchSchema } from './support/frame-schema.js';
 
 const CSS = 'https://assets-css.localhost:13443/';
 const tokens = { admin: 'adm-token-0123456789-0123456789-01', registrar: 'reg-token-0123456789-0123456789-01', engine: 'eng-token-0123456789-0123456789-01' };
@@ -356,4 +357,11 @@ test('the engine side lists open frames, and takes a person-resumed step’s cap
   assert.equal((await call('GET', `/frames/${f.frameId}`, { capability: cap.body.capability })).status, 200, 'the agent reads its frame');
   assert.equal((await call('POST', `/frames/${f.frameId}/continuations/k1/capability`, 'engine', {})).status, 409, 'once');
   assert.equal((await call('GET', '/frames', { capability: cap.body.capability })).status, 403, 'agents do not list frames');
+});
+
+// Last, so it sees every frame the tests above built: each path (approve,
+// rework, failed step, stale upstream, escape, abandon, close) leaves a frame
+// that matches schemas/frame.schema.json.
+test('every frame this suite built matches schemas/frame.schema.json', async () => {
+  assert.ok(await assertFramesMatchSchema(call, 'engine') > 0);
 });
