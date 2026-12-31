@@ -497,3 +497,69 @@ test('backlog assets hitting subscribe 500 do not start fallback polls (#88)', a
   assert.ok(timers[0].ms >= 2500 && timers[0].ms <= 5000);
   inbox.stop();
 });
+
+test('per-asset urgent fallback budget is bounded across repeated 500s; open frames keep polling (#88)', async () => {
+  const { mountInbox } = await import('../src/inbox.js');
+  const fresh = { id: 'asset-no-frame', podUrl: `${CSS}author/assets/nf.html`, inbox: `${CSS}author/assets/inbox/asset-no-frame/` };
+  const open = { id: 'asset-in-frame', podUrl: `${CSS}author/assets/of.html`, inbox: `${CSS}author/assets/inbox/asset-in-frame/` };
+  const state = {
+    assets: { [fresh.id]: fresh, [open.id]: open },
+    inboxSeen: {},
+    findings: {},
+    frames: { 'frame-open': { frameId: 'frame-open', status: 'open', documents: [{ assetId: open.id }] } }
+  };
+  const sweeps = { [fresh.inbox]: 0, [open.inbox]: 0 };
+  let subscribeAttempts = 0;
+  let nextId = 1;
+  const scheduled = new Map();
+  const client = {
+    async link() { return true; },
+    async subscribe(topic) { subscribeAttempts += 1; throw new Error(`subscribing to ${topic}: 500`); },
+    async list(inbox) { sweeps[inbox] = (sweeps[inbox] || 0) + 1; return []; },
+    async read() { return null; }
+  };
+  const inbox = mountInbox(
+    { d: () => state, commit: () => {}, serial: (f) => f(), now: () => '', id: (p) => p, sha256: () => '' },
+    client,
+    {
+      fallbackPollMs: 2000,
+      fallbackUrgentPolls: 4,
+      retryDelay: () => 60000,
+      setTimer: (fn, ms) => { const tid = nextId++; scheduled.set(tid, { fn, ms }); return tid; },
+      clearTimer: (tid) => { scheduled.delete(tid); }
+    }
+  );
+  inbox.start();
+  await inbox.link(fresh);
+  const flush = () => new Promise((r) => setTimeout(r, 5));
+  await flush();
+
+  // Drive 4 subscribe failure cycles, draining all 2000 ms fallback polls between each 60000 ms retry.
+  const freshPerCycle = [];
+  const openPerCycle = [];
+  for (let cycle = 0; cycle < 4; cycle += 1) {
+    const f0 = sweeps[fresh.inbox];
+    const o0 = sweeps[open.inbox];
+    // Drain up to 10 poll ticks per cycle (enough to exhaust any 4-poll budget without spinning forever on open frame).
+    for (let step = 0; step < 6; step += 1) {
+      const polls = [...scheduled.entries()].filter(([, t]) => t.ms === 2000);
+      if (!polls.length) break;
+      for (const [tid, t] of polls) { scheduled.delete(tid); t.fn(); }
+      await flush();
+    }
+    freshPerCycle.push(sweeps[fresh.inbox] - f0);
+    openPerCycle.push(sweeps[open.inbox] - o0);
+    // Now fire all 60000 ms subscribe retries to start the next failure cycle.
+    const retries = [...scheduled.entries()].filter(([, t]) => t.ms === 60000);
+    for (const [tid, t] of retries) { scheduled.delete(tid); t.fn(); }
+    await flush();
+  }
+
+  // Non-open-frame asset used its per-asset budget of 4 total sweeps (1 immediate + 3 polled) once, then 0 in cycles 2-4.
+  assert.equal(sweeps[fresh.inbox], 4, `non-open-frame asset sweeps bounded to 4 total across all failure cycles (got ${sweeps[fresh.inbox]}, per-cycle=${JSON.stringify(freshPerCycle)})`);
+  assert.deepEqual(freshPerCycle.slice(1), [0, 0, 0], 'budget does not re-arm on subsequent 500s');
+  // Open-frame asset kept polling on every cycle.
+  assert.ok(openPerCycle.every((n) => n >= 6), `open-frame asset kept polling every cycle (${JSON.stringify(openPerCycle)})`);
+  assert.ok(subscribeAttempts >= 8, 'multiple subscribe failure cycles ran');
+  inbox.stop();
+});

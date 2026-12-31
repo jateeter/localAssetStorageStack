@@ -117,7 +117,7 @@ export function createApp({ tokens, store = new Store(), podOrigin = '', registr
   eventOut = null,
   // The pods' side of the asset inboxes (inbox.inboxClient, ROADMAP phase 5):
   // dokieli's annotation notifications become findings. Unset, assets get no
-  // inbox.
+  // inbox. inboxOpts is a test-only seam forwarded to mountInbox.
   inbox = null, inboxOpts = {},
   // Review access (access.accessClient, ROADMAP phase 5; owner 2026-11-11):
   // the resuming role reads a frame's documents while it is parked for them.
